@@ -1,8 +1,5 @@
 import type { DocumentContent, DocumentMeta } from '@/types';
 import { readableError } from '@/utils/files';
-import { extractDocxText } from './docx';
-import { extractPdfText } from './pdf';
-import { extractPptxText } from './pptx';
 import { extractPlainText } from './text';
 
 /**
@@ -26,12 +23,18 @@ export async function extractDocumentContent(
       case 'txt':
       case 'md':
         return await extractPlainText(meta, blob);
-      case 'docx':
+      case 'docx': {
+        const { extractDocxText } = await import('./docx');
         return await extractDocxText(meta, blob);
-      case 'pptx':
+      }
+      case 'pptx': {
+        const { extractPptxText } = await import('./pptx');
         return await extractPptxText(meta, blob);
-      case 'pdf':
+      }
+      case 'pdf': {
+        const { extractPdfText } = await import('./pdf');
         return await extractPdfText(meta, blob);
+      }
       default:
         return {
           documentId: meta.id,

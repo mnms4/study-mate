@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, ScanText } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Notice } from '@/components/ui/notice';
@@ -14,7 +14,11 @@ import {
   type DocumentPage,
 } from '@/services/documents/pagination';
 import { DocumentIcon } from './DocumentBadges';
-import { PdfViewer } from './PdfViewer';
+
+const PdfViewer = lazy(async () => {
+  const module = await import('./PdfViewer');
+  return { default: module.PdfViewer };
+});
 
 export interface DocumentPreviewProps {
   document: DocumentMeta;
@@ -102,7 +106,9 @@ export function DocumentPreview({
             </span>
           </Notice>
         ) : null}
-        <PdfViewer blob={blob} page={page} onPageChange={onPageChange} />
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+          <PdfViewer blob={blob} page={page} onPageChange={onPageChange} />
+        </Suspense>
       </div>
     );
   }

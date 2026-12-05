@@ -1,9 +1,6 @@
 import type { DocumentMeta } from '@/types';
 import { buildAnalysis, failedStructure, type AnalysisResult } from './analyze-core';
-import { buildDocxStructure } from './docx-structure';
 import { buildMarkdownStructure } from './markdown-structure';
-import { buildPdfStructure } from './pdf-structure';
-import { buildPptxStructure } from './pptx-structure';
 import { buildTextStructure } from './text-structure';
 import type { AnalyzeOptions, RawDocument } from './types';
 import type { AnalyzeWorkerRequest, AnalyzeWorkerResponse } from './worker-protocol';
@@ -45,16 +42,22 @@ async function buildRawDocument(
 ): Promise<RawDocument> {
   options.onProgress?.({ stage: 'extracting', current: 0, total: 1 });
   switch (meta.kind) {
-    case 'pdf':
+    case 'pdf': {
+      const { buildPdfStructure } = await import('./pdf-structure');
       return buildPdfStructure(blob, meta.name, (progress) => options.onProgress?.(progress));
+    }
     case 'md':
       return buildMarkdownStructure(await blob.text(), meta.name);
     case 'txt':
       return buildTextStructure(await blob.text(), meta.name);
-    case 'docx':
+    case 'docx': {
+      const { buildDocxStructure } = await import('./docx-structure');
       return buildDocxStructure(blob, meta.name);
-    case 'pptx':
+    }
+    case 'pptx': {
+      const { buildPptxStructure } = await import('./pptx-structure');
       return buildPptxStructure(blob, meta.name);
+    }
     default:
       throw new Error('Unsupported document format.');
   }

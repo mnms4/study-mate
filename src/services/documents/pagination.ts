@@ -4,6 +4,8 @@
  * without duplicating the whole text in memory.
  */
 
+import type { StudyBlock } from '@/types';
+
 export const DOCUMENT_PAGE_CHARS = 12_000;
 const PAGE_BREAK_MIN_RATIO = 0.6;
 
@@ -92,6 +94,39 @@ export function paginateSections(
 
 export function pageText(page: DocumentPage): string {
   return page.text.slice(page.start, page.end);
+}
+
+/**
+ * Splits a single oversized structured block before block-level pagination.
+ * A very long paragraph, heading or code block used to survive as one item and
+ * could force the browser to lay out megabytes of text at once. Lists and
+ * tables keep their item/row boundaries because their renderers use those
+ * structures instead of the block text.
+ */
+export function splitOversizedBlocks(
+  blocks: readonly StudyBlock[],
+  maxChars = DOCUMENT_PAGE_CHARS,
+): StudyBlock[] {
+  const size = Math.max(1, Math.floor(maxChars));
+  const result: StudyBlock[] = [];
+  for (const block of blocks) {
+    const structured =
+      (block.type === 'list' && Boolean(block.items?.length)) ||
+      (block.type === 'table' && Boolean(block.table?.rows.length));
+    if (structured || block.text.length <= size) {
+      result.push(block);
+      continue;
+    }
+    const pages = paginateText(block.text, size);
+    pages.forEach((page, index) => {
+      result.push({
+        ...block,
+        id: `${block.id}~part-${index + 1}`,
+        text: pageText(page),
+      });
+    });
+  }
+  return result;
 }
 
 export interface ItemPage {

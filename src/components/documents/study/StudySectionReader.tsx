@@ -2,7 +2,7 @@ import { Bookmark, BookmarkCheck, ChevronLeft, ChevronRight, ExternalLink } from
 import { useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { useI18n } from '@/i18n/context';
-import { paginateItems } from '@/services/documents/pagination';
+import { paginateItems, splitOversizedBlocks } from '@/services/documents/pagination';
 import type { DocumentKind, StudyBlock, StudySection } from '@/types';
 import { HighlightedText } from './HighlightedText';
 
@@ -125,9 +125,13 @@ export function StudySectionReader({
         ? t('study.reader.slide', { page: section.page })
         : t('study.reader.page', { page: section.page });
   const canOpenOriginal = kind === 'pdf' && section.page !== undefined && onOpenPage;
-  const blockPages = useMemo(
-    () => paginateItems(section.blocks, (block) => block.text),
+  const renderBlocks = useMemo(
+    () => splitOversizedBlocks(section.blocks),
     [section.blocks],
+  );
+  const blockPages = useMemo(
+    () => paginateItems(renderBlocks, (block) => block.text),
+    [renderBlocks],
   );
   const [pageIndex, setPageIndex] = useState(0);
 
@@ -141,8 +145,8 @@ export function StudySectionReader({
 
   const currentPage = blockPages[pageIndex];
   const visibleBlocks = currentPage
-    ? section.blocks.slice(currentPage.start, currentPage.end)
-    : section.blocks;
+    ? renderBlocks.slice(currentPage.start, currentPage.end)
+    : renderBlocks;
 
   return (
     <div className="space-y-4">

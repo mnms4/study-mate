@@ -9,6 +9,7 @@ import {
   paginateItems,
   paginateSections,
   paginateText,
+  splitOversizedBlocks,
 } from '@/services/documents/pagination';
 import {
   buildExamQuestionSnapshots,
@@ -193,6 +194,17 @@ describe('large document pagination', () => {
     expect(
       sectionPages.filter((page) => page.label === 'Slide 2').map(pageText).join(''),
     ).toBe(sections[1]!.text);
+  });
+
+  it('splits one oversized structured text block into bounded render blocks', () => {
+    const text = 'convection heat transfer '.repeat(110_000);
+    const blocks = [{ id: 'huge-paragraph', type: 'paragraph' as const, text }];
+    const renderBlocks = splitOversizedBlocks(blocks);
+
+    expect(renderBlocks.length).toBeGreaterThan(150);
+    expect(renderBlocks.every((block) => block.text.length <= 12_000)).toBe(true);
+    expect(renderBlocks.map((block) => block.text).join('')).toBe(text);
+    expect(new Set(renderBlocks.map((block) => block.id)).size).toBe(renderBlocks.length);
   });
 
   it('keeps every structured block reachable while bounding each block page', () => {
