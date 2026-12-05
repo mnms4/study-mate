@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta
+      name="description"
+      content="Study Mate — Study smarter. Practice better. A free, private, local-first study workspace for students."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#0F172A" />
+    <title>Study Mate — Study smarter. Practice better.</title>
+    <script>
+      // Apply stored appearance and language before the first paint to avoid a flash.
+      (function () {
+        try {
+          var theme = localStorage.getItem('study-mate.theme');
+          var lang = localStorage.getItem('study-mate.lang');
+          var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+          if (theme === 'dark' || (theme !== 'light' && prefersDark)) {
+            document.documentElement.classList.add('dark');
+          }
+          if (lang === 'ar') {
+            document.documentElement.lang = 'ar';
+            document.documentElement.dir = 'rtl';
+          }
+        } catch (error) {
+          /* preferences unavailable: fall back to defaults */
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
