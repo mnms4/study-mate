@@ -46,6 +46,15 @@ export interface QuestionGenerationInput {
   subjectDefinitions?: readonly DefinitionPair[];
 }
 
+export interface QuestionGenerationOptions {
+  /**
+   * The question bank keeps a small curated set per lecture. Automatic exam
+   * generation reads the same source more deeply, still with the same rules
+   * and without inventing content.
+   */
+  density?: 'bank' | 'exam';
+}
+
 type QuestionDraft = Omit<
   Question,
   | 'id'
@@ -295,13 +304,14 @@ function generateMcqs(
   definitions: readonly DefinitionPair[],
   terms: readonly SubjectTerm[],
   now: number,
+  density: 'bank' | 'exam',
 ): Question[] {
   const questions: Question[] = [];
   const pool = terms
     .map((entry) => entry.term)
     .filter((term, index, all) => all.findIndex((candidate) => normalizeTerm(candidate) === normalizeTerm(term)) === index);
 
-  for (const pair of definitions.slice(0, 6)) {
+  for (const pair of definitions.slice(0, density === 'exam' ? 20 : 6)) {
     const correctKey = normalizeTerm(pair.term);
     const distractors = pool.filter(
       (term) =>
@@ -353,8 +363,9 @@ function generateDefinitions(
   input: QuestionGenerationInput,
   definitions: readonly DefinitionPair[],
   now: number,
+  density: 'bank' | 'exam',
 ): Question[] {
-  return definitions.slice(0, 8).map((pair, index) => {
+  return definitions.slice(0, density === 'exam' ? 20 : 8).map((pair, index) => {
     const arabic = isArabic(pair.term);
     const useMeaning = index % 2 === 1;
     return createQuestion(
@@ -386,6 +397,7 @@ function generateTrueFalse(
   sections: readonly StudySection[],
   definitions: readonly DefinitionPair[],
   now: number,
+  density: 'bank' | 'exam',
 ): Question[] {
   const questions: Question[] = [];
   const statements: { text: string; section: StudySection; block: StudyBlock }[] = [];
@@ -398,7 +410,7 @@ function generateTrueFalse(
     }
   }
 
-  for (const statement of statements.slice(0, 2)) {
+  for (const statement of statements.slice(0, density === 'exam' ? 6 : 2)) {
     const arabic = isArabic(statement.text);
     questions.push(
       createQuestion(
@@ -524,10 +536,11 @@ function generateFillBlanks(
   definitions: readonly DefinitionPair[],
   terms: readonly SubjectTerm[],
   now: number,
+  density: 'bank' | 'exam',
 ): Question[] {
   const questions: Question[] = [];
 
-  for (const pair of definitions.slice(0, 3)) {
+  for (const pair of definitions.slice(0, density === 'exam' ? 8 : 3)) {
     const matches = findTermMatches(pair.passage, pair.term, 1);
     const first = matches[0];
     if (!first) continue;
@@ -556,7 +569,7 @@ function generateFillBlanks(
     .filter((term) => term.term.length >= 3)
     .sort((a, b) => b.term.length - a.term.length);
 
-  for (const statement of statements.slice(0, 6)) {
+  for (const statement of statements.slice(0, density === 'exam' ? 12 : 6)) {
     const matches: { start: number; end: number; term: string }[] = [];
     for (const term of termPool) {
       const found = findTermMatches(statement.text, term.term, 1)[0];
@@ -603,29 +616,22 @@ function generateFillBlanks(
         now,
       ),
     );
-    if (questions.filter((question) => question.type === 'fill-blank').length >= 8) break;
+    if (
+      questions.filter((question) => question.type === 'fill-blank').length >=
+      (density === 'exam' ? 16 : 8)
+    ) {
+      break;
+    }
   }
 
   return questions;
 }
 
-function generateMatching(
+function buildMatchingQuestion(
   input: QuestionGenerationInput,
-  definitions: readonly DefinitionPair[],
+  sourcePairs: readonly DefinitionPair[],
   now: number,
-): Question[] {
-  const bySection = new Map<string, DefinitionPair[]>();
-  for (const pair of definitions) {
-    const list = bySection.get(pair.sectionId) ?? [];
-    list.push(pair);
-    bySection.set(pair.sectionId, list);
-  }
-  const candidate = [...bySection.values()]
-    .filter((pairs) => pairs.length >= 3)
-    .sort((a, b) => b.length - a.length)[0];
-  const sourcePairs = candidate ?? definitions;
-  if (sourcePairs.length < 3) return [];
-
+): Question | null {
   const unique: DefinitionPair[] = [];
   const terms = new Set<string>();
   const meanings = new Set<string>();
@@ -637,7 +643,7 @@ function generateMatching(
     meanings.add(meaning);
     unique.push(pair);
   }
-  if (unique.length < 3) return [];
+  if (unique.length < 3) return null;
   const selected = unique.slice(0, 4);
   const pairs: QuestionMatchPair[] = selected.map((pair) => ({
     id: newId(),
@@ -657,29 +663,64 @@ function generateMatching(
     itemId: first.itemId,
     itemType: 'definition',
   };
-  return [
-    createQuestion(
-      {
-        documentId: input.documentId,
-        subjectId: input.subjectId,
-        type: 'matching',
-        difficulty: 'medium',
-        prompt: arabic ? 'طابق كل مصطلح مع تعريفه.' : 'Match each term with its definition.',
-        pairs,
-        source,
-        rule: 'matching-term-definition-v1',
-        template: 'matching-term-definition-v1',
-      },
-      now,
-    ),
-  ];
+  return createQuestion(
+    {
+      documentId: input.documentId,
+      subjectId: input.subjectId,
+      type: 'matching',
+      difficulty: 'medium',
+      prompt: arabic ? 'طابق كل مصطلح مع تعريفه.' : 'Match each term with its definition.',
+      pairs,
+      source,
+      rule: 'matching-term-definition-v1',
+      template: 'matching-term-definition-v1',
+    },
+    now,
+  );
+}
+
+function generateMatching(
+  input: QuestionGenerationInput,
+  definitions: readonly DefinitionPair[],
+  now: number,
+  density: 'bank' | 'exam',
+): Question[] {
+  const bySection = new Map<string, DefinitionPair[]>();
+  for (const pair of definitions) {
+    const list = bySection.get(pair.sectionId) ?? [];
+    list.push(pair);
+    bySection.set(pair.sectionId, list);
+  }
+  const groups = [...bySection.values()]
+    .filter((pairs) => pairs.length >= 3)
+    .sort((a, b) => b.length - a.length);
+
+  if (density === 'bank') {
+    const question = buildMatchingQuestion(input, groups[0] ?? definitions, now);
+    return question ? [question] : [];
+  }
+
+  const questions: Question[] = [];
+  const usedSections = new Set<string>();
+  for (const group of groups) {
+    const sectionId = group[0]?.sectionId;
+    if (!sectionId || usedSections.has(sectionId)) continue;
+    const question = buildMatchingQuestion(input, group, now);
+    if (!question) continue;
+    usedSections.add(sectionId);
+    questions.push(question);
+    if (questions.length >= 3) break;
+  }
+  return questions;
 }
 
 function generateShortAnswer(
   input: QuestionGenerationInput,
   sections: readonly StudySection[],
   now: number,
+  density: 'bank' | 'exam',
 ): Question[] {
+  const questions: Question[] = [];
   for (const section of sections) {
     for (const block of section.blocks) {
       if (block.type !== 'list' || !block.ordered || !block.items || block.items.length < 3) {
@@ -687,7 +728,7 @@ function generateShortAnswer(
       }
       const arabic = isArabic(section.title);
       const steps = [...block.items];
-      return [
+      questions.push(
         createQuestion(
           {
             documentId: input.documentId,
@@ -705,10 +746,11 @@ function generateShortAnswer(
           },
           now,
         ),
-      ];
+      );
+      if (density === 'bank' || questions.length >= 3) return questions;
     }
   }
-  return [];
+  return questions;
 }
 
 interface ParsedNumericalFormula {
@@ -751,9 +793,10 @@ function chooseValue(unit: string, seed: number): number | null {
 function generateNumerical(
   input: QuestionGenerationInput,
   now: number,
+  density: 'bank' | 'exam',
 ): Question[] {
   const questions: Question[] = [];
-  for (const formula of input.formulas.slice(0, 3)) {
+  for (const formula of input.formulas.slice(0, density === 'exam' ? 6 : 3)) {
     const parsed = parseNumericalFormula(formula.formula);
     if (!parsed) continue;
     const targetVariable = findVariable(formula.variables, parsed.target);
@@ -844,7 +887,7 @@ function generateNumerical(
         now,
       ),
     );
-    if (questions.length >= 2) break;
+    if (questions.length >= (density === 'exam' ? 4 : 2)) break;
   }
   return questions;
 }
@@ -853,18 +896,22 @@ function generateNumerical(
  * Builds a deterministic question bank from extracted content only. Missing
  * prerequisites cause a type to be skipped rather than fabricated.
  */
-export function generateQuestions(input: QuestionGenerationInput): Question[] {
+export function generateQuestions(
+  input: QuestionGenerationInput,
+  options: QuestionGenerationOptions = {},
+): Question[] {
   const now = Date.now();
+  const density = options.density ?? 'bank';
   const definitions = collectDefinitionPairs(input.items);
   const terms = uniqueTerms(input, definitions);
   const questions: Question[] = [
-    ...generateMcqs(input, definitions, terms, now),
-    ...generateTrueFalse(input, input.sections, definitions, now),
-    ...generateFillBlanks(input, input.sections, definitions, terms, now),
-    ...generateDefinitions(input, definitions, now),
-    ...generateMatching(input, definitions, now),
-    ...generateShortAnswer(input, input.sections, now),
-    ...generateNumerical(input, now),
+    ...generateMcqs(input, definitions, terms, now, density),
+    ...generateTrueFalse(input, input.sections, definitions, now, density),
+    ...generateFillBlanks(input, input.sections, definitions, terms, now, density),
+    ...generateDefinitions(input, definitions, now, density),
+    ...generateMatching(input, definitions, now, density),
+    ...generateShortAnswer(input, input.sections, now, density),
+    ...generateNumerical(input, now, density),
   ];
 
   const seen = new Set<string>();

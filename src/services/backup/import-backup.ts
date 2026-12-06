@@ -9,6 +9,7 @@ import type {
   ExamAnswer,
   ExamAttempt,
   ExamConfig,
+  ExamGenerationSummary,
   ExamQuestionSnapshot,
   ExamRecord,
   ExamResult,
@@ -712,6 +713,12 @@ function toQuestionReport(raw: unknown): QuestionReport | null {
 }
 
 const EXAM_STATUSES: readonly ExamRecord['status'][] = ['ready', 'completed'];
+const EXAM_DIFFICULTIES: readonly ExamGenerationSummary['difficulty'][] = [
+  'easy',
+  'medium',
+  'hard',
+  'mixed',
+];
 
 function toStringArray(value: unknown): string[] {
   return Array.isArray(value)
@@ -811,6 +818,55 @@ function toExamQuestion(raw: unknown): ExamQuestionSnapshot | null {
   };
 }
 
+function toExamGeneration(raw: unknown): ExamGenerationSummary | null {
+  if (!isRecord(raw)) return null;
+  const subjectId = asString(raw.subjectId);
+  const subjectName = asString(raw.subjectName);
+  const difficulty = asString(raw.difficulty) as ExamGenerationSummary['difficulty'] | null;
+  const requestedCount = asNumber(raw.requestedCount);
+  const actualCount = asNumber(raw.actualCount);
+  if (
+    !subjectId ||
+    !subjectName ||
+    !difficulty ||
+    !EXAM_DIFFICULTIES.includes(difficulty) ||
+    requestedCount === null ||
+    actualCount === null
+  ) {
+    return null;
+  }
+  const coverage = Array.isArray(raw.coverage)
+    ? raw.coverage
+        .map((entry) => {
+          if (!isRecord(entry)) return null;
+          const documentId = asString(entry.documentId);
+          const documentName = asString(entry.documentName);
+          const questionCount = asNumber(entry.questionCount);
+          return documentId && documentName && questionCount !== null
+            ? { documentId, documentName, questionCount }
+            : null;
+        })
+        .filter((entry): entry is ExamGenerationSummary['coverage'][number] => entry !== null)
+    : [];
+  return {
+    subjectId,
+    subjectName,
+    documentIds: toStringArray(raw.documentIds),
+    documentNames: toStringArray(raw.documentNames),
+    requestedCount,
+    actualCount,
+    difficulty,
+    types: toStringArray(raw.types).filter((type): type is QuestionType =>
+      QUESTION_TYPES.includes(type as QuestionType),
+    ),
+    reusedCount: asNumber(raw.reusedCount) ?? 0,
+    newlyGeneratedCount: asNumber(raw.newlyGeneratedCount) ?? 0,
+    rejectedCount: asNumber(raw.rejectedCount) ?? 0,
+    coverage,
+    createdAt: asNumber(raw.createdAt) ?? Date.now(),
+  };
+}
+
 function toExamRecord(raw: unknown): ExamRecord | null {
   if (!isRecord(raw)) return null;
   const id = asString(raw.id);
@@ -825,6 +881,7 @@ function toExamRecord(raw: unknown): ExamRecord | null {
     : [];
   if (questions.length === 0) return null;
   const createdAt = asNumber(raw.createdAt) ?? Date.now();
+  const generation = toExamGeneration(raw.generation);
   return {
     id,
     title,
@@ -837,6 +894,7 @@ function toExamRecord(raw: unknown): ExamRecord | null {
     createdAt,
     updatedAt: asNumber(raw.updatedAt) ?? createdAt,
     ...(asNumber(raw.completedAt) !== null ? { completedAt: asNumber(raw.completedAt)! } : {}),
+    ...(generation ? { generation } : {}),
   };
 }
 

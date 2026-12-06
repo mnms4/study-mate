@@ -66,6 +66,14 @@ const UNIT_SYMBOLS = new Set([
 const DEFINITION_COLON = /^([^:：–—]{2,60})[:：–—]\s+(.{8,400})$/;
 const DEFINITION_VERBAL =
   /^(.{2,60}?)\s+(?:is defined as|is called|refers to|means|is known as)\s+(.{5,300})$/i;
+/**
+ * Plain "X is …" / "X are …" sentences are the most common lecture definition.
+ * They are accepted only when the subject reads like a concept term, so
+ * "The sky is blue" is not turned into a definition of "The sky".
+ */
+const DEFINITION_PLAIN = /^(.{2,60}?)\s+(?:is|are)\s+(.{20,300})$/i;
+const NON_TERM_START =
+  /^(?:the|a|an|this|that|these|those|it|they|there|here|we|you|i|he|she|all|some|many|most|each|every|no|not)\b/i;
 const DEFINITION_ARABIC =
   /^(.{2,60}?)\s*(?:هو|هي|يعرف بأنه|تعرف بأنه|يُعرف بأنه|يعني|تعني)\s+(.{5,300})$/;
 
@@ -84,6 +92,15 @@ const SCIENTIFIC_SUFFIX = /(ology|osis|itis|ase|tion|sion|ism|ity|sis|ics|emia|u
 
 function clean(value: string): string {
   return value.replace(/\s+/g, ' ').trim().slice(0, MAX_ITEM_TEXT);
+}
+
+function definitionTermIsUsable(term: string): boolean {
+  const cleaned = term.trim();
+  if (cleaned.length < 2 || cleaned.length > 60) return false;
+  if (!/\p{L}/u.test(cleaned)) return false;
+  if (NON_TERM_START.test(cleaned)) return false;
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  return words.length >= 1 && words.length <= 5;
 }
 
 function splitSentences(text: string): string[] {
@@ -202,7 +219,10 @@ function classifySection(section: StudySection): {
             validated: true,
           });
         } else {
-          const verbal = DEFINITION_VERBAL.exec(sentence) ?? DEFINITION_ARABIC.exec(sentence);
+          const labelled = DEFINITION_VERBAL.exec(sentence) ?? DEFINITION_ARABIC.exec(sentence);
+          const plain = labelled ? null : DEFINITION_PLAIN.exec(sentence);
+          const verbal =
+            labelled ?? (plain && definitionTermIsUsable(plain[1] ?? '') ? plain : null);
           if (verbal) {
             definitions.push({
               type: 'definition',

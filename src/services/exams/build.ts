@@ -41,16 +41,27 @@ export function canRandomizeOptions(question: Question): boolean {
   );
 }
 
+export interface ExamCandidateOptions {
+  /**
+   * Manual question-bank exams only accept approved questions. The automatic
+   * generator passes already validated questions, which replace manual
+   * approval as the gate for inclusion.
+   */
+  requireApproved?: boolean;
+}
+
 export function filterExamCandidates(
   questions: readonly Question[],
   config: ExamConfig,
+  options: ExamCandidateOptions = {},
 ): Question[] {
   const subjects = new Set(config.subjectIds);
   const documents = new Set(config.documentIds);
   const topics = new Set(config.topics.map((topic) => topic.toLowerCase()));
   const types = new Set(config.types.length > 0 ? config.types : QUESTION_TYPES);
+  const requireApproved = options.requireApproved ?? true;
   return questions.filter((question) => {
-    if (question.status !== 'approved') return false;
+    if (requireApproved && question.status !== 'approved') return false;
     if (subjects.size > 0 && !subjects.has(question.subjectId)) return false;
     if (documents.size > 0 && !documents.has(question.documentId)) return false;
     if (types.size > 0 && !types.has(question.type)) return false;

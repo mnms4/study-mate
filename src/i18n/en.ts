@@ -67,7 +67,7 @@ export const en = {
   'landing.heroNote': 'No account required. Your library is stored on this device.',
   'landing.features.title': 'Built around how students actually revise',
   'landing.features.body':
-    'Organize your courses, extract readable text from lectures, review rule-based study notes, practise approved-question exams, review spaced flashcards, and track progress and weak topics. Study Mate never uses generative AI.',
+    'Organize your courses, extract readable text from lectures, review rule-based study notes, practise automatically prepared exams, review spaced flashcards, and track progress and weak topics. Study Mate never uses generative AI.',
   'landing.feature.library.title': 'A library that mirrors your courses',
   'landing.feature.library.body':
     'Create subjects with course codes and descriptions, then attach every lecture, slide deck and reading to the right place.',
@@ -489,7 +489,7 @@ export const en = {
   'questions.empty.body':
     'Questions need verified definitions, explicit statements, numbered processes, formulas with known variables and units, or a selected passage. A type is skipped when those requirements are not met.',
   'questions.notice':
-    'Generated items start as drafts. Only approved questions belong in official practice or exams; drafts and needs-review items are excluded by default.',
+    'Generated items start as drafts so you can review them. You no longer need to approve questions to prepare an exam: automatic generation validates and includes suitable questions directly. Approval remains useful when you curate the bank.',
   'questions.difficultyNote':
     'Difficulty uses transparent heuristics, not an objective measure of intellectual difficulty.',
   'questions.type.mcq': 'Multiple choice',
@@ -579,7 +579,7 @@ export const en = {
   'questions.issue.reported-ambiguous': 'Reported ambiguous',
   'questions.subject.title': 'Question bank by lecture',
   'questions.subject.body':
-    'Generated questions for this subject. Open a lecture to review, edit and approve them before use.',
+    'Generated questions for this subject. Open a lecture to review or edit them; exam generation validates and includes suitable questions automatically.',
   'questions.subject.empty': 'No questions yet. Open a document with enough verified content to generate them.',
   'questions.subject.meta': '{questions} questions · {approved} approved',
   'questions.type.multipleAnswer': 'Multiple answer',
@@ -702,7 +702,7 @@ export const en = {
   'manual.fillHint': 'Use {{1}}, {{2}} in the prompt for each blank.',
 
   'exams.title': 'Exams',
-  'exams.subtitle': 'Build exams from approved questions, preview them, and save reusable configurations.',
+  'exams.subtitle': 'Choose a subject and its lectures, and Study Mate prepares a complete exam.',
   'exams.build': 'Build an exam',
   'exams.templates': 'Templates',
   'exams.saved': 'Saved exams',
@@ -771,6 +771,125 @@ export const en = {
   'exams.details': 'Show exam questions',
   'exams.templateSummary': '{count} questions requested · {minutes} min · {marks} marks each',
   'exams.empty': 'No approved questions are available yet.',
+
+  'examGen.subtitle':
+    'Choose a subject and its lectures, and Study Mate prepares a complete exam for you — no question-by-question approval.',
+  'examGen.steps': 'Exam preparation steps',
+  'examGen.step.subject': 'Subject',
+  'examGen.step.sources': 'Lectures',
+  'examGen.step.settings': 'Settings',
+  'examGen.subject.title': 'Which subject are you studying?',
+  'examGen.subject.body': 'Only lectures from this subject are used.',
+  'examGen.subject.emptyTitle': 'No subjects yet',
+  'examGen.subject.emptyBody': 'Create a subject and add lectures before preparing an exam.',
+  'examGen.subject.create': 'Create a subject',
+  'examGen.subject.noCode': 'No course code',
+  'examGen.continue': 'Continue',
+  'examGen.back': 'Back',
+  'examGen.sources.title': 'Choose lectures from {subject}',
+  'examGen.sources.body':
+    'Every selected lecture is read locally. Unselected lectures are never used.',
+  'examGen.sources.selectAll': 'Select all available',
+  'examGen.sources.selectedCount': '{selected} of {total} selected',
+  'examGen.sources.emptyTitle': 'No lectures in this subject',
+  'examGen.sources.emptyBody':
+    'Add a PDF, DOCX, PPTX, TXT or MD lecture to this subject first.',
+  'examGen.sources.openSubject': 'Open library',
+  'examGen.sources.documentMeta': '{type} · {size}',
+  'examGen.sources.noneUsable.title': 'No lecture can be used yet',
+  'examGen.sources.noneUsable.body':
+    'This subject’s lectures are empty, unsupported or failed extraction. Add readable lecture content and try again.',
+  'examGen.source.ready': 'Ready',
+  'examGen.source.pending': 'Will be prepared',
+  'examGen.source.empty': 'No text',
+  'examGen.source.unsupported': 'Unsupported',
+  'examGen.source.error': 'Needs attention',
+  'examGen.settings.title': 'Exam settings',
+  'examGen.settings.body': 'Defaults work well. Adjust only what you need.',
+  'examGen.settings.count': 'Number of questions',
+  'examGen.settings.countHint':
+    'Between 1 and 100. Study Mate may prepare fewer if the lectures cannot support every question.',
+  'examGen.settings.duration': 'Duration (minutes)',
+  'examGen.settings.durationHint': 'The timer starts when you begin the exam.',
+  'examGen.settings.difficulty': 'Difficulty',
+  'examGen.settings.difficultyHint':
+    'Mixed balances easy, medium and hard questions when the sources allow it.',
+  'examGen.settings.types': 'Question formats',
+  'examGen.settings.typesHint':
+    'Only formats the selected lectures can support are included.',
+  'examGen.settings.typesRequired': 'Choose at least one question format.',
+  'examGen.settings.titleLabel': 'Exam title (optional)',
+  'examGen.settings.titlePlaceholder': '{subject} practice exam',
+  'examGen.settings.titleHint': 'Leave empty to use a title based on the subject.',
+  'examGen.generate': 'Generate exam',
+  'examGen.generating': 'Preparing your exam…',
+  'examGen.generatingHint':
+    'Study Mate is reading the selected lectures and checking every question. Keep this tab open.',
+  'examGen.qualityNote':
+    'Every question is generated by fixed local rules, checked for structure, duplicates and ambiguity, and verified against the selected lecture text. Questions that fail are rejected instead of included.',
+  'examGen.difficulty.mixed': 'Mixed',
+  'examGen.difficulty.easy': 'Easy',
+  'examGen.difficulty.medium': 'Medium',
+  'examGen.difficulty.hard': 'Hard',
+  'examGen.progress.reading': 'Reading lecture content locally…',
+  'examGen.progress.generating': 'Finding concepts and building questions…',
+  'examGen.progress.validating': 'Validating answers against the source…',
+  'examGen.progress.assembling': 'Assembling your exam…',
+  'examGen.error.title': 'The exam could not be prepared',
+  'examGen.error.noSubject': 'This subject is no longer available.',
+  'examGen.error.noSources': 'Choose at least one lecture that contains readable content.',
+  'examGen.error.noContent':
+    'The selected lectures do not contain enough verified content to build a question. Try adding a lecture with definitions, explanations, numbered steps or formulas.',
+  'examGen.error.invalidSettings': 'Choose a valid number of questions and duration.',
+  'examGen.error.generic':
+    'Something went wrong while preparing the exam. Your library was not changed.',
+  'examGen.error.retry': 'Try again',
+  'examGen.error.chooseSources': 'Choose lectures',
+  'examGen.ready.title': 'Your exam is ready',
+  'examGen.ready.subtitle': '{count} questions from {subject}, prepared automatically.',
+  'examGen.ready.subject': 'Subject',
+  'examGen.ready.lectureCount': '{count} lectures used',
+  'examGen.ready.questions': 'Questions ready',
+  'examGen.ready.requested': 'Requested',
+  'examGen.ready.duration': 'Duration',
+  'examGen.ready.marks': 'Total marks',
+  'examGen.ready.typeDistribution': 'Question formats',
+  'examGen.ready.difficultyDistribution': 'Difficulty',
+  'examGen.ready.coverage': 'Source coverage',
+  'examGen.ready.coverageCount': '{count} questions',
+  'examGen.ready.start': 'Start exam',
+  'examGen.ready.another': 'Prepare another exam',
+  'examGen.ready.autoNote':
+    'The exam is stored on this device and can be started immediately. All questions were checked automatically; the question bank remains available if you want to inspect them.',
+  'examGen.ready.announce': 'Exam ready with {count} questions.',
+  'examGen.shortfall.title': 'Fewer questions were prepared',
+  'examGen.shortfall.body':
+    'The selected lectures supported {actual} reliable questions out of {requested}. Quality was kept over quantity.',
+  'examGen.shortfall.hint':
+    'Add more lectures with readable content, or request the number that could be prepared.',
+  'examGen.shortfall.addSources': 'Add lectures',
+  'examGen.shortfall.reduce': 'Use {count} questions',
+  'examGen.templates.title': 'Saved exam setups',
+  'examGen.templates.body':
+    'Reuse a question count, difficulty, format and duration combination.',
+  'examGen.templates.name': 'Setup name',
+  'examGen.templates.namePlaceholder': 'e.g. 20-question mixed practice',
+  'examGen.templates.save': 'Save setup',
+  'examGen.templates.saved': 'Exam setup saved.',
+  'examGen.templates.apply': 'Use setup',
+  'examGen.templates.delete': 'Delete setup',
+  'examGen.templates.empty': 'No saved setups yet.',
+  'examGen.templates.deleteTitle': 'Delete this setup?',
+  'examGen.templates.deleteBody':
+    'The saved configuration will be removed. Exams already prepared are not affected.',
+  'examGen.noSubjectSelected': 'Choose a subject first.',
+  'examGen.noSourcesSelected': 'Choose at least one lecture.',
+  'examGen.noTypesSelected': 'Choose at least one question format.',
+  'examGen.defaultTitle': '{subject} practice exam',
+  'examGen.saved.body':
+    'Ready exams stored on this device. Start, resume or review them at any time.',
+  'examGen.saved.emptyBody': 'Prepare an exam and it will appear here.',
+  'examGen.saved.generatedFrom': 'from {count} lectures',
 
   'formula.noResults': 'No formulas match your search.',
 

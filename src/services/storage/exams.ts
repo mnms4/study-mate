@@ -1,5 +1,6 @@
 import type {
   ExamConfig,
+  ExamGenerationSummary,
   ExamRecord,
   ExamTemplate,
   Question,
@@ -82,26 +83,47 @@ export interface CreateExamInput {
   title: string;
   config: ExamConfig;
   selectedQuestionIds?: string[];
+  /**
+   * Pre-validated questions from the automatic generator. When provided they
+   * are used instead of the approved question-bank pool; every candidate must
+   * still pass structural validation and the exam filters.
+   */
+  candidates?: readonly Question[];
+  generation?: ExamGenerationSummary;
   seed?: number;
 }
 
 /**
- * Saves a ready-to-run exam. Only approved questions can enter an exam, and the
- * question/option presentation is frozen in the stored snapshot.
+ * Saves a ready-to-run exam. Question-bank exams accept approved questions;
+ * automatic generation supplies its own validated candidates, so no manual
+ * approval step is required. The presentation is always frozen in the stored
+ * snapshot.
  */
 export async function createExam(
   input: CreateExamInput,
   database: StudyMateDatabase = getDatabase(),
 ): Promise<ExamRecord> {
   const config = normalizeExamConfig(input.config);
-  const approved = await database.questions.where('status').equals('approved').toArray();
-  let candidates = approved;
-  if (input.selectedQuestionIds !== undefined) {
-    const selected = new Set(input.selectedQuestionIds);
-    if (selected.size === 0) throw new ExamError('empty');
-    candidates = approved.filter((question) => selected.has(question.id));
+  let candidates: Question[];
+  if (input.candidates !== undefined) {
+    candidates = filterExamCandidates(input.candidates, config, { requireApproved: false });
+  } else {
+    const approved = await database.questions.where('status').equals('approved').toArray();
+    candidates = approved;
+    if (input.selectedQuestionIds !== undefined) {
+      const selected = new Set(input.selectedQuestionIds);
+      if (selected.size === 0) throw new ExamError('empty');
+      candidates = approved.filter((question) => selected.has(question.id));
+    }
+    candidates = filterExamCandidates(candidates, config);
   }
-  candidates = filterExamCandidates(candidates, config);
+  const seen = new Set<string>();
+  candidates = candidates.filter((question) => {
+    if (input.candidates !== undefined && question.validation.status !== 'valid') return false;
+    if (seen.has(question.fingerprint)) return false;
+    seen.add(question.fingerprint);
+    return true;
+  });
   if (candidates.length === 0) throw new ExamError('empty');
   if (candidates.length > MAX_QUESTIONS) candidates = candidates.slice(0, MAX_QUESTIONS);
 
@@ -123,6 +145,7 @@ export async function createExam(
     randomSeed: seed,
     createdAt: now,
     updatedAt: now,
+    ...(input.generation ? { generation: input.generation } : {}),
   };
   await database.exams.put(exam);
   return exam;

@@ -1,16 +1,24 @@
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
-  ClipboardList,
+  ArrowLeft,
+  ArrowRight,
+  BookOpen,
+  Check,
+  CheckCircle2,
   Clock,
-  FileCheck2,
+  ClipboardList,
+  FileText,
+  Layers,
   ListChecks,
+  Loader2,
+  Play,
   Plus,
   RefreshCw,
   Save,
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { PageHeader } from '@/components/common/PageHeader';
@@ -21,91 +29,109 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Notice } from '@/components/ui/notice';
-import { Select } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/hooks/useToast';
 import { useI18n } from '@/i18n/context';
+import type { TranslationKey } from '@/i18n';
+import { startAttempt } from '@/services/exams/attempts';
 import {
-  createExam,
+  EXAM_GENERATABLE_TYPES,
+  ExamGenerationError,
+  generateExam,
+  type ExamGenerationErrorCode,
+  type ExamGenerationProgress,
+  type ExamGenerationResult,
+} from '@/services/exams/generate';
+import { getDatabase } from '@/services/storage/database';
+import {
   deleteExam,
   deleteExamTemplate,
   saveExamTemplate,
-  approvedCandidates,
 } from '@/services/storage/exams';
-import { startAttempt } from '@/services/exams/attempts';
-import { getDatabase } from '@/services/storage/database';
-import { selectByDifficulty, typeDistribution } from '@/services/exams/build';
 import type {
+  DocumentMeta,
   ExamConfig,
+  ExamDifficultyPreference,
   ExamRecord,
   ExamTemplate,
-  Question,
-  QuestionDifficulty,
   QuestionType,
+  Subject,
 } from '@/types';
 import { cn } from '@/utils/cn';
 
-const ALL_TYPES = Object.keys(QUESTION_TYPE_KEYS) as QuestionType[];
-const DIFFICULTIES: QuestionDifficulty[] = ['easy', 'medium', 'hard'];
+/** Local alias kept explicit so the difficulty array below stays typed. */
+type Difficulty = 'easy' | 'medium' | 'hard';
 
-function defaultConfig(): ExamConfig {
-  return {
-    subjectIds: [],
-    documentIds: [],
-    topics: [],
-    types: [],
-    difficultyCounts: { easy: 5, medium: 5, hard: 5 },
-    durationMinutes: 60,
-    marksPerQuestion: 1,
-    randomizeQuestions: true,
-    randomizeOptions: true,
-  };
-}
+const DIFFICULTIES: readonly Difficulty[] = ['easy', 'medium', 'hard'];
+const DIFFICULTY_OPTIONS: readonly ExamDifficultyPreference[] = [
+  'mixed',
+  'easy',
+  'medium',
+  'hard',
+];
+const STEPS = ['subject', 'sources', 'settings'] as const;
+type Step = (typeof STEPS)[number];
 
-function cloneConfig(config: ExamConfig): ExamConfig {
-  return {
-    ...config,
-    subjectIds: [...config.subjectIds],
-    documentIds: [...config.documentIds],
-    topics: [...config.topics],
-    types: [...config.types],
-    difficultyCounts: { ...config.difficultyCounts },
-  };
-}
+const STEP_KEYS: Record<Step, TranslationKey> = {
+  subject: 'examGen.step.subject',
+  sources: 'examGen.step.sources',
+  settings: 'examGen.step.settings',
+};
 
-function FilterPill({
-  checked,
-  onChange,
-  children,
-}: {
-  checked: boolean;
-  onChange: () => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <label
-      className={cn(
-        'inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors',
-        checked
-          ? 'border-accent/40 bg-accent-soft text-foreground'
-          : 'border-border bg-muted/20 text-muted-foreground hover:text-foreground',
-      )}
-    >
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={onChange}
-        className="size-3 accent-accent"
-      />
-      {children}
-    </label>
-  );
-}
+const STAGE_KEYS: Record<ExamGenerationProgress['stage'], TranslationKey> = {
+  reading: 'examGen.progress.reading',
+  generating: 'examGen.progress.generating',
+  validating: 'examGen.progress.validating',
+  assembling: 'examGen.progress.assembling',
+};
+
+type SourceAvailability = 'ready' | 'pending' | 'empty' | 'unsupported' | 'error';
+
+const SOURCE_LABEL_KEYS: Record<SourceAvailability, TranslationKey> = {
+  ready: 'examGen.source.ready',
+  pending: 'examGen.source.pending',
+  empty: 'examGen.source.empty',
+  unsupported: 'examGen.source.unsupported',
+  error: 'examGen.source.error',
+};
+
+const ERROR_KEYS: Record<ExamGenerationErrorCode | 'generic', TranslationKey> = {
+  'no-subject': 'examGen.error.noSubject',
+  'no-sources': 'examGen.error.noSources',
+  'no-content': 'examGen.error.noContent',
+  'invalid-settings': 'examGen.error.invalidSettings',
+  generic: 'examGen.error.generic',
+};
 
 interface PendingDeletion {
   kind: 'exam' | 'template';
   id: string;
   label: string;
+}
+
+function clampCount(value: number): number {
+  if (!Number.isFinite(value)) return 1;
+  return Math.min(100, Math.max(1, Math.round(value)));
+}
+
+function difficultyCountsFor(
+  count: number,
+  preference: ExamDifficultyPreference,
+): Record<Difficulty, number> {
+  if (preference === 'mixed') {
+    const base = Math.floor(count / 3);
+    const remainder = count % 3;
+    return {
+      easy: base + (remainder > 0 ? 1 : 0),
+      medium: base + (remainder > 1 ? 1 : 0),
+      hard: base,
+    };
+  }
+  return {
+    easy: preference === 'easy' ? count : 0,
+    medium: preference === 'medium' ? count : 0,
+    hard: preference === 'hard' ? count : 0,
+  };
 }
 
 export function ExamsPage() {
@@ -114,173 +140,180 @@ export function ExamsPage() {
   const navigate = useNavigate();
   const data = useLiveQuery(async () => {
     const database = getDatabase();
-    const [questions, subjects, documents, exams, templates, attempts] = await Promise.all([
-      database.questions.toArray(),
-      database.subjects.toArray(),
-      database.documents.toArray(),
-      database.exams.toArray(),
-      database.examTemplates.toArray(),
-      database.examAttempts.toArray(),
-    ]);
+    const [subjects, documents, contents, structures, exams, templates, attempts] =
+      await Promise.all([
+        database.subjects.toArray(),
+        database.documents.toArray(),
+        database.documentContents.toArray(),
+        database.documentStructures.toArray(),
+        database.exams.toArray(),
+        database.examTemplates.toArray(),
+        database.examAttempts.toArray(),
+      ]);
     return {
-      questions,
       subjects: subjects.sort((a, b) => a.name.localeCompare(b.name)),
       documents: documents.sort((a, b) =>
         a.name.localeCompare(b.name, undefined, { numeric: true }),
       ),
+      contents,
+      structures,
       exams: exams.sort((a, b) => b.createdAt - a.createdAt),
       templates: templates.sort((a, b) => b.updatedAt - a.updatedAt),
       attempts,
     };
   }, []);
 
-  const [title, setTitle] = useState('');
+  const [step, setStep] = useState<Step>('subject');
+  const [subjectId, setSubjectId] = useState('');
+  const [selectedDocumentIds, setSelectedDocumentIds] = useState<string[]>([]);
+  const [questionCount, setQuestionCount] = useState(15);
+  const [difficulty, setDifficulty] = useState<ExamDifficultyPreference>('mixed');
+  const [selectedTypes, setSelectedTypes] = useState<QuestionType[]>([
+    ...EXAM_GENERATABLE_TYPES,
+  ]);
+  const [durationMinutes, setDurationMinutes] = useState(30);
+  const [examTitle, setExamTitle] = useState('');
+  const [generating, setGenerating] = useState(false);
+  const generatingRef = useRef(false);
+  const [progress, setProgress] = useState<ExamGenerationProgress | null>(null);
+  const [generationError, setGenerationError] = useState<{
+    code: ExamGenerationErrorCode | 'generic';
+    sources: ExamGenerationResult['sources'];
+  } | null>(null);
+  const [result, setResult] = useState<ExamGenerationResult | null>(null);
   const [templateName, setTemplateName] = useState('');
-  const [config, setConfig] = useState<ExamConfig>(defaultConfig);
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [rangeStartId, setRangeStartId] = useState('');
-  const [rangeEndId, setRangeEndId] = useState('');
   const [pendingDeletion, setPendingDeletion] = useState<PendingDeletion | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [saving, setSaving] = useState(false);
 
-  const questions: Question[] = useMemo(() => data?.questions ?? [], [data?.questions]);
-  const subjects = useMemo(() => data?.subjects ?? [], [data?.subjects]);
-  const documents = useMemo(() => data?.documents ?? [], [data?.documents]);
+  const subjects: Subject[] = useMemo(() => data?.subjects ?? [], [data?.subjects]);
+  const documents: DocumentMeta[] = useMemo(() => data?.documents ?? [], [data?.documents]);
   const exams: ExamRecord[] = useMemo(() => data?.exams ?? [], [data?.exams]);
   const templates: ExamTemplate[] = useMemo(() => data?.templates ?? [], [data?.templates]);
   const attempts = useMemo(() => data?.attempts ?? [], [data?.attempts]);
-  const approved = useMemo(
-    () => questions.filter((question) => question.status === 'approved'),
-    [questions],
+  const contentStatus = useMemo(
+    () => new Map((data?.contents ?? []).map((content) => [content.documentId, content.status])),
+    [data?.contents],
   );
-  const candidates = useMemo(() => approvedCandidates(approved, config), [approved, config]);
-  const candidateIds = useMemo(() => new Set(candidates.map((question) => question.id)), [candidates]);
-  const selected = useMemo(
-    () => candidates.filter((question) => selectedIds.includes(question.id)),
-    [candidates, selectedIds],
-  );
-  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
-  const totalMarks = selected.length * config.marksPerQuestion;
-  const distribution = typeDistribution(selected);
-  const selectedSubjects = useMemo(
+  const structureStatus = useMemo(
     () =>
-      [
-        ...new Set(
-          selected
-            .map((question) => subjects.find((subject) => subject.id === question.subjectId)?.name)
-            .filter((name): name is string => Boolean(name)),
-        ),
-      ].sort(),
-    [selected, subjects],
+      new Map((data?.structures ?? []).map((structure) => [structure.documentId, structure.status])),
+    [data?.structures],
   );
-  const topics = useMemo(
-    () =>
-      [...new Set(approved.flatMap((question) => question.topics ?? []))]
-        .filter(Boolean)
-        .sort((a, b) => a.localeCompare(b)),
-    [approved],
+
+  const subject = useMemo(
+    () => subjects.find((entry) => entry.id === subjectId),
+    [subjects, subjectId],
   );
-  const visibleDocuments = useMemo(
+  const subjectDocuments = useMemo(
+    () => documents.filter((document) => document.subjectId === subjectId),
+    [documents, subjectId],
+  );
+
+  function availabilityFor(document: DocumentMeta): SourceAvailability {
+    if (document.kind === 'unsupported') return 'unsupported';
+    const analysis = structureStatus.get(document.id);
+    if (analysis) {
+      return analysis === 'ready' ? 'ready' : analysis;
+    }
+    const extraction = contentStatus.get(document.id);
+    if (extraction === 'empty') return 'empty';
+    if (extraction === 'error') return 'error';
+    return 'pending';
+  }
+
+  const selectableDocuments = useMemo(
     () =>
-      config.subjectIds.length === 0
-        ? documents
-        : documents.filter((document) => config.subjectIds.includes(document.subjectId)),
-    [documents, config.subjectIds],
+      subjectDocuments.filter((document) => {
+        const availability = availabilityFor(document);
+        return availability !== 'empty' && availability !== 'unsupported' && availability !== 'error';
+      }),
+    // availabilityFor reads these maps; both are part of the dependency set.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [subjectDocuments, contentStatus, structureStatus],
+  );
+
+  const selectableIds = useMemo(
+    () => new Set(selectableDocuments.map((document) => document.id)),
+    [selectableDocuments],
+  );
+  const selectedDocuments = useMemo(
+    () => selectableDocuments.filter((document) => selectedDocumentIds.includes(document.id)),
+    [selectableDocuments, selectedDocumentIds],
   );
 
   useEffect(() => {
-    setSelectedIds((current) => current.filter((id) => candidateIds.has(id)));
-  }, [candidateIds]);
+    setSelectedDocumentIds(selectableDocuments.map((document) => document.id));
+  }, [subjectId, selectableDocuments]);
 
-  useEffect(() => {
-    const visible = new Set(visibleDocuments.map((document) => document.id));
-    setRangeStartId((current) => (current && visible.has(current) ? current : ''));
-    setRangeEndId((current) => (current && visible.has(current) ? current : ''));
-  }, [visibleDocuments]);
+  const canGenerate =
+    Boolean(subject) &&
+    selectedDocuments.length > 0 &&
+    selectedTypes.length > 0 &&
+    !generating;
 
-  function toggleInArray(values: string[], value: string): string[] {
-    return values.includes(value)
-      ? values.filter((entry) => entry !== value)
-      : [...values, value];
+  function selectSubject(id: string) {
+    setSubjectId(id);
+    setResult(null);
+    setGenerationError(null);
+    setStep('sources');
   }
 
-  function setType(type: QuestionType) {
-    setConfig((current) => ({
-      ...current,
-      types: toggleInArray(current.types, type) as QuestionType[],
-    }));
+  function toggleDocument(id: string) {
+    setSelectedDocumentIds((current) =>
+      current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id],
+    );
   }
 
-  function applyLectureRange() {
-    if (visibleDocuments.length === 0) return;
-    const startIndex = rangeStartId
-      ? visibleDocuments.findIndex((document) => document.id === rangeStartId)
-      : 0;
-    const endIndex = rangeEndId
-      ? visibleDocuments.findIndex((document) => document.id === rangeEndId)
-      : visibleDocuments.length - 1;
-    if (startIndex < 0 || endIndex < 0) return;
-    const [from, to] =
-      startIndex <= endIndex ? [startIndex, endIndex] : [endIndex, startIndex];
-    setConfig((current) => ({
-      ...current,
-      documentIds: visibleDocuments.slice(from, to + 1).map((document) => document.id),
-    }));
-    setSelectedIds([]);
+  function toggleType(type: QuestionType) {
+    setSelectedTypes((current) =>
+      current.includes(type)
+        ? current.filter((entry) => entry !== type)
+        : EXAM_GENERATABLE_TYPES.filter((entry) => entry === type || current.includes(entry)),
+    );
   }
 
-  function autoSelect() {
-    const result = selectByDifficulty(candidates, config.difficultyCounts);
-    setSelectedIds(result.questions.map((question) => question.id));
-    if (Object.values(result.shortfalls).some((count) => count > 0)) {
-      toast({ title: t('exams.shortfall'), variant: 'error' });
-    }
-  }
-
-  async function handleSaveExam() {
-    if (!title.trim()) {
-      toast({ title: t('exams.titleRequired'), variant: 'error' });
+  async function handleGenerate() {
+    if (generatingRef.current || !subject) return;
+    if (selectedDocuments.length === 0) {
+      toast({ title: t('examGen.noSourcesSelected'), variant: 'error' });
       return;
     }
-    if (selected.length === 0) {
-      toast({ title: t('exams.noSelection'), variant: 'error' });
+    if (selectedTypes.length === 0) {
+      toast({ title: t('examGen.noTypesSelected'), variant: 'error' });
       return;
     }
-    setSaving(true);
+    generatingRef.current = true;
+    setGenerating(true);
+    setGenerationError(null);
+    setResult(null);
+    setProgress({ stage: 'reading' });
     try {
-      await createExam({
-        title,
-        config,
-        selectedQuestionIds: selected.map((question) => question.id),
-      });
-      toast({ title: t('exams.examSaved'), variant: 'success' });
-      setTitle('');
-    } catch {
-      toast({ title: t('common.error'), variant: 'error' });
+      const generated = await generateExam(
+        {
+          subjectId: subject.id,
+          documentIds: selectedDocuments.map((document) => document.id),
+          questionCount,
+          difficulty,
+          types: selectedTypes,
+          durationMinutes,
+          title:
+            examTitle.trim() || t('examGen.defaultTitle', { subject: subject.name }),
+        },
+        undefined,
+        setProgress,
+      );
+      setResult(generated);
+    } catch (error) {
+      setGenerationError(
+        error instanceof ExamGenerationError
+          ? { code: error.code, sources: error.sources }
+          : { code: 'generic', sources: [] },
+      );
     } finally {
-      setSaving(false);
+      generatingRef.current = false;
+      setGenerating(false);
+      setProgress(null);
     }
-  }
-
-  async function handleSaveTemplate() {
-    const name = templateName.trim() || title.trim();
-    if (!name) {
-      toast({ title: t('exams.titleRequired'), variant: 'error' });
-      return;
-    }
-    try {
-      await saveExamTemplate(name, config);
-      toast({ title: t('exams.templateSaved'), variant: 'success' });
-      setTemplateName('');
-    } catch {
-      toast({ title: t('common.error'), variant: 'error' });
-    }
-  }
-
-  function applyTemplate(template: ExamTemplate) {
-    setConfig(cloneConfig(template.config));
-    setSelectedIds([]);
   }
 
   async function openExam(examId: string) {
@@ -294,6 +327,44 @@ export function ExamsPage() {
     } catch {
       toast({ title: t('common.error'), variant: 'error' });
     }
+  }
+
+  async function handleSaveTemplate() {
+    if (!subject) return;
+    const name = templateName.trim();
+    if (!name) return;
+    const config: ExamConfig = {
+      subjectIds: [subject.id],
+      documentIds: selectedDocuments.map((document) => document.id),
+      topics: [],
+      types: selectedTypes,
+      difficultyCounts: difficultyCountsFor(questionCount, difficulty),
+      durationMinutes,
+      marksPerQuestion: 1,
+      randomizeQuestions: true,
+      randomizeOptions: true,
+    };
+    try {
+      await saveExamTemplate(name, config);
+      setTemplateName('');
+      toast({ title: t('examGen.templates.saved'), variant: 'success' });
+    } catch {
+      toast({ title: t('common.error'), variant: 'error' });
+    }
+  }
+
+  function applyTemplate(template: ExamTemplate) {
+    const counts = template.config.difficultyCounts;
+    const total = counts.easy + counts.medium + counts.hard;
+    const nonZero = DIFFICULTIES.filter((entry) => counts[entry] > 0);
+    setQuestionCount(clampCount(total > 0 ? total : 15));
+    setDifficulty(nonZero.length === 1 ? nonZero[0]! : 'mixed');
+    const types = template.config.types.filter((type): type is QuestionType =>
+      EXAM_GENERATABLE_TYPES.includes(type),
+    );
+    setSelectedTypes(types.length > 0 ? types : [...EXAM_GENERATABLE_TYPES]);
+    setDurationMinutes(template.config.durationMinutes);
+    setStep('settings');
   }
 
   async function confirmDeletion() {
@@ -313,6 +384,8 @@ export function ExamsPage() {
     }
   }
 
+  const stepIndex = STEPS.indexOf(step);
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -323,7 +396,7 @@ export function ExamsPage() {
           </span>
         }
         title={t('exams.title')}
-        description={t('exams.subtitle')}
+        description={t('examGen.subtitle')}
         actions={
           <Link to="/app/questions">
             <Button variant="outline">
@@ -336,371 +409,179 @@ export function ExamsPage() {
 
       {data === undefined ? (
         <div className="space-y-3">
-          <Skeleton className="h-48 w-full rounded-xl" />
-          <Skeleton className="h-48 w-full rounded-xl" />
+          <Skeleton className="h-24 w-full rounded-xl" />
+          <Skeleton className="h-64 w-full rounded-xl" />
         </div>
+      ) : result ? (
+        <ReadyExam
+          result={result}
+          onStart={() => void openExam(result.exam.id)}
+          onAnother={() => {
+            setResult(null);
+            setExamTitle('');
+            setStep('settings');
+          }}
+          onAddSources={() => {
+            setResult(null);
+            setStep('sources');
+          }}
+          onReduce={() => {
+            setQuestionCount(clampCount(result.actualCount));
+            setResult(null);
+            setStep('settings');
+          }}
+        />
       ) : (
         <>
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Plus className="size-4 text-accent" aria-hidden="true" />
-                {t('exams.build')}
-              </CardTitle>
-              <CardDescription>{t('exams.filterHint')}</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-5">
-              {approved.length === 0 ? (
-                <Notice tone="warning" title={t('exams.noApproved')}>
-                  <Link to="/app/questions" className="font-medium text-accent underline">
-                    {t('exams.openBank')}
-                  </Link>
-                </Notice>
-              ) : null}
-
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className="block text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                  {t('exams.titleLabel')}
-                  <Input
-                    value={title}
-                    onChange={(event) => setTitle(event.target.value)}
-                    placeholder={t('exams.titlePlaceholder')}
-                    className="mt-1"
-                  />
-                </label>
-                <label className="block text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                  {t('exams.templateName')}
-                  <Input
-                    value={templateName}
-                    onChange={(event) => setTemplateName(event.target.value)}
-                    placeholder={t('exams.templateNamePlaceholder')}
-                    className="mt-1"
-                  />
-                </label>
-              </div>
-
-              <div className="space-y-3">
-                <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                  {t('exams.scope')}
-                </p>
-                <div>
-                  <p className="mb-1.5 text-[11px] text-muted-foreground">{t('exams.subjects')}</p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {subjects.map((subject) => (
-                      <FilterPill
-                        key={subject.id}
-                        checked={config.subjectIds.includes(subject.id)}
-                        onChange={() =>
-                          setConfig((current) => {
-                            const subjectIds = toggleInArray(current.subjectIds, subject.id);
-                            const allowedDocuments = new Set(
-                              documents
-                                .filter(
-                                  (document) =>
-                                    subjectIds.length === 0 ||
-                                    subjectIds.includes(document.subjectId),
-                                )
-                                .map((document) => document.id),
-                            );
-                            return {
-                              ...current,
-                              subjectIds,
-                              documentIds: current.documentIds.filter((id) =>
-                                allowedDocuments.has(id),
-                              ),
-                            };
-                          })
-                        }
-                      >
-                        {subject.name}
-                      </FilterPill>
-                    ))}
-                  </div>
-                </div>
-                <div>
-                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-[11px] text-muted-foreground">{t('exams.lectures')}</p>
-                    <p className="text-[10px] text-muted-foreground">
-                      {t('exams.lectureSelection', {
-                        selected:
-                          config.documentIds.length === 0
-                            ? visibleDocuments.length
-                            : config.documentIds.length,
-                        total: visibleDocuments.length,
-                      })}
-                    </p>
-                  </div>
-                  <div className="mb-2 flex flex-wrap items-end gap-2 rounded-lg border border-border bg-muted/20 p-2">
-                    <Button
-                      type="button"
-                      variant={config.documentIds.length === 0 ? 'default' : 'outline'}
-                      size="sm"
-                      disabled={visibleDocuments.length === 0}
-                      onClick={() =>
-                        setConfig((current) => ({ ...current, documentIds: [] }))
-                      }
-                    >
-                      {t('exams.allLectures')}
-                    </Button>
-                    <label className="text-[10px] font-medium text-muted-foreground">
-                      {t('exams.rangeFrom')}
-                      <Select
-                        value={rangeStartId}
-                        onChange={(event) => setRangeStartId(event.target.value)}
-                        className="mt-1 h-8 min-w-36 text-xs"
-                      >
-                        {visibleDocuments.map((document, index) => (
-                          <option key={document.id} value={document.id}>
-                            {index + 1}. {document.name}
-                          </option>
-                        ))}
-                      </Select>
-                    </label>
-                    <label className="text-[10px] font-medium text-muted-foreground">
-                      {t('exams.rangeTo')}
-                      <Select
-                        value={rangeEndId}
-                        onChange={(event) => setRangeEndId(event.target.value)}
-                        className="mt-1 h-8 min-w-36 text-xs"
-                      >
-                        {visibleDocuments.map((document, index) => (
-                          <option key={document.id} value={document.id}>
-                            {index + 1}. {document.name}
-                          </option>
-                        ))}
-                      </Select>
-                    </label>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={visibleDocuments.length === 0}
-                      onClick={applyLectureRange}
-                    >
-                      {t('exams.applyRange')}
-                    </Button>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {visibleDocuments.map((document, index) => (
-                      <FilterPill
-                        key={document.id}
-                        checked={config.documentIds.includes(document.id)}
-                        onChange={() =>
-                          setConfig((current) => ({
-                            ...current,
-                            documentIds: toggleInArray(current.documentIds, document.id),
-                          }))
-                        }
-                      >
-                        {index + 1}. {document.name}
-                      </FilterPill>
-                    ))}
-                  </div>
-                  {visibleDocuments.length === 0 ? (
-                    <p className="mt-1.5 text-xs text-muted-foreground">
-                      {t('exams.noLectures')}
-                    </p>
-                  ) : null}
-                </div>
-                <div>
-                  <p className="mb-1.5 text-[11px] text-muted-foreground">{t('exams.topics')}</p>
-                  {topics.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">{t('questions.noTopics')}</p>
-                  ) : (
-                    <div className="flex flex-wrap gap-1.5">
-                      {topics.map((topic) => (
-                        <FilterPill
-                          key={topic}
-                          checked={config.topics.includes(topic)}
-                          onChange={() =>
-                            setConfig((current) => ({
-                              ...current,
-                              topics: toggleInArray(current.topics, topic),
-                            }))
-                          }
-                        >
-                          {topic}
-                        </FilterPill>
-                      ))}
-                    </div>
+          <ol
+            className="grid gap-2 sm:grid-cols-3"
+            aria-label={t('examGen.steps')}
+          >
+            {STEPS.map((entry, index) => {
+              const current = entry === step;
+              const complete = index < stepIndex;
+              return (
+                <li
+                  key={entry}
+                  aria-current={current ? 'step' : undefined}
+                  className={cn(
+                    'flex items-center gap-2.5 rounded-xl border p-3 text-sm',
+                    current
+                      ? 'border-accent/40 bg-accent-soft text-foreground'
+                      : 'border-border bg-card text-muted-foreground',
                   )}
-                </div>
-                <div>
-                  <p className="mb-1.5 text-[11px] text-muted-foreground">{t('exams.types')}</p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {ALL_TYPES.map((type) => (
-                      <FilterPill
-                        key={type}
-                        checked={config.types.includes(type)}
-                        onChange={() => setType(type)}
-                      >
-                        {t(QUESTION_TYPE_KEYS[type])}
-                      </FilterPill>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid gap-3 sm:grid-cols-3">
-                <label className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                  {t('exams.duration')}
-                  <Input
-                    type="number"
-                    min={1}
-                    max={600}
-                    value={config.durationMinutes}
-                    onChange={(event) =>
-                      setConfig((current) => ({
-                        ...current,
-                        durationMinutes: Number(event.target.value),
-                      }))
-                    }
-                    className="mt-1 h-9"
-                  />
-                </label>
-                <label className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                  {t('exams.marks')}
-                  <Input
-                    type="number"
-                    min={0.25}
-                    step={0.25}
-                    value={config.marksPerQuestion}
-                    onChange={(event) =>
-                      setConfig((current) => ({
-                        ...current,
-                        marksPerQuestion: Number(event.target.value),
-                      }))
-                    }
-                    className="mt-1 h-9"
-                  />
-                </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {DIFFICULTIES.map((difficulty) => (
-                    <label
-                      key={difficulty}
-                      className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground"
-                    >
-                      {t(`exams.${difficulty}`)}
-                      <Input
-                        type="number"
-                        min={0}
-                        max={500}
-                        value={config.difficultyCounts[difficulty]}
-                        onChange={(event) =>
-                          setConfig((current) => ({
-                            ...current,
-                            difficultyCounts: {
-                              ...current.difficultyCounts,
-                              [difficulty]: Number(event.target.value),
-                            },
-                          }))
-                        }
-                        className="mt-1 h-9"
-                      />
-                    </label>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-4 text-xs text-foreground">
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={config.randomizeQuestions}
-                    onChange={(event) =>
-                      setConfig((current) => ({
-                        ...current,
-                        randomizeQuestions: event.target.checked,
-                      }))
-                    }
-                    className="size-4 accent-accent"
-                  />
-                  {t('exams.randomizeQuestions')}
-                </label>
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={config.randomizeOptions}
-                    onChange={(event) =>
-                      setConfig((current) => ({
-                        ...current,
-                        randomizeOptions: event.target.checked,
-                      }))
-                    }
-                    className="size-4 accent-accent"
-                  />
-                  {t('exams.randomizeOptions')}
-                </label>
-              </div>
-            </CardContent>
-          </Card>
-
-          <div className="grid gap-4 xl:grid-cols-[1.5fr_1fr]">
-            <Card>
-              <CardHeader className="flex-row flex-wrap items-start justify-between gap-3">
-                <div>
-                  <CardTitle>{t('exams.candidates')}</CardTitle>
-                  <CardDescription>
-                    {t('exams.selected', { count: selected.length })} / {candidates.length}
-                  </CardDescription>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button size="sm" variant="outline" onClick={autoSelect} disabled={candidates.length === 0}>
-                    <Sparkles aria-hidden="true" />
-                    {t('exams.autoSelect')}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => setSelectedIds([])}
-                    disabled={selected.length === 0}
+                >
+                  <span
+                    className={cn(
+                      'grid size-7 shrink-0 place-items-center rounded-full text-xs font-semibold',
+                      current
+                        ? 'bg-accent text-primary-foreground'
+                        : complete
+                          ? 'bg-success-soft text-success'
+                          : 'bg-muted text-muted-foreground',
+                    )}
                   >
-                    {t('exams.clearSelection')}
-                  </Button>
-                </div>
+                    {complete ? (
+                      <Check className="size-3.5" aria-hidden="true" />
+                    ) : (
+                      index + 1
+                    )}
+                  </span>
+                  <span className="font-medium">{t(STEP_KEYS[entry])}</span>
+                </li>
+              );
+            })}
+          </ol>
+
+          {generating ? (
+            <Notice tone="info" title={t('examGen.generating')}>
+              <p aria-live="polite">
+                {progress ? t(STAGE_KEYS[progress.stage]) : t('examGen.progress.reading')}
+                {progress?.documentName ? ` · ${progress.documentName}` : ''}
+              </p>
+              <p className="mt-1 text-xs">{t('examGen.generatingHint')}</p>
+            </Notice>
+          ) : null}
+
+          {generationError ? (
+            <Notice tone="danger" title={t('examGen.error.title')}>
+              <p>{t(ERROR_KEYS[generationError.code])}</p>
+              {generationError.sources.length > 0 ? (
+                <ul className="mt-2 space-y-1 text-xs">
+                  {generationError.sources.map((source) => (
+                    <li key={source.documentId}>
+                      <span className="font-medium text-foreground">{source.documentName}</span>
+                      {' · '}
+                      {t(SOURCE_LABEL_KEYS[source.status])}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Button size="sm" variant="outline" onClick={() => void handleGenerate()}>
+                  <RefreshCw aria-hidden="true" />
+                  {t('examGen.error.retry')}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setGenerationError(null);
+                    setStep('sources');
+                  }}
+                >
+                  {t('examGen.error.chooseSources')}
+                </Button>
+              </div>
+            </Notice>
+          ) : null}
+
+          {step === 'subject' ? (
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <BookOpen className="size-4 text-accent" aria-hidden="true" />
+                  {t('examGen.subject.title')}
+                </CardTitle>
+                <CardDescription>{t('examGen.subject.body')}</CardDescription>
               </CardHeader>
               <CardContent>
-                {candidates.length === 0 ? (
-                  <p className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
-                    {t('exams.noCandidates')}
-                  </p>
+                {subjects.length === 0 ? (
+                  <EmptyState
+                    icon={BookOpen}
+                    title={t('examGen.subject.emptyTitle')}
+                    description={t('examGen.subject.emptyBody')}
+                    action={
+                      <Link to="/app/library">
+                        <Button>
+                          <Plus aria-hidden="true" />
+                          {t('examGen.subject.create')}
+                        </Button>
+                      </Link>
+                    }
+                  />
                 ) : (
-                  <ul className="max-h-[34rem] space-y-1.5 overflow-y-auto pe-1">
-                    {candidates.map((question) => {
-                      const document = documents.find((entry) => entry.id === question.documentId);
+                  <ul className="grid gap-2 sm:grid-cols-2">
+                    {subjects.map((entry) => {
+                      const selected = entry.id === subjectId;
                       return (
-                        <li key={question.id}>
-                          <label
+                        <li key={entry.id}>
+                          <button
+                            type="button"
+                            aria-pressed={selected}
+                            onClick={() => selectSubject(entry.id)}
                             className={cn(
-                              'flex cursor-pointer items-start gap-2 rounded-lg border p-2.5 text-xs transition-colors',
-                              selectedSet.has(question.id)
-                                ? 'border-accent/40 bg-accent-soft/30'
-                                : 'border-border hover:bg-muted/40',
+                              'flex w-full items-center gap-3 rounded-xl border p-4 text-start transition-colors',
+                              selected
+                                ? 'border-accent/50 bg-accent-soft'
+                                : 'border-border bg-card hover:bg-muted/40',
                             )}
                           >
-                            <input
-                              type="checkbox"
-                              checked={selectedSet.has(question.id)}
-                              onChange={() =>
-                                setSelectedIds((current) =>
-                                  current.includes(question.id)
-                                    ? current.filter((id) => id !== question.id)
-                                    : [...current, question.id],
-                                )
-                              }
-                              className="mt-0.5 size-4 shrink-0 accent-accent"
-                            />
+                            <span
+                              className={cn(
+                                'grid size-9 shrink-0 place-items-center rounded-lg',
+                                selected
+                                  ? 'bg-accent text-primary-foreground'
+                                  : 'bg-muted text-muted-foreground',
+                              )}
+                            >
+                              <Layers className="size-4" aria-hidden="true" />
+                            </span>
                             <span className="min-w-0 flex-1">
-                              <span className="line-clamp-2 text-foreground">{question.prompt}</span>
-                              <span className="mt-1 flex flex-wrap items-center gap-1">
-                                <Badge variant="neutral">{t(QUESTION_TYPE_KEYS[question.type])}</Badge>
-                                <Badge variant="outline">{t(`exams.${question.difficulty}`)}</Badge>
-                                <span className="text-[10px] text-muted-foreground">
-                                  {document?.name}
-                                </span>
+                              <span className="block truncate text-sm font-medium text-foreground">
+                                {entry.name}
+                              </span>
+                              <span className="block truncate text-xs text-muted-foreground">
+                                {entry.courseCode || t('examGen.subject.noCode')}
                               </span>
                             </span>
-                          </label>
+                            {selected ? (
+                              <CheckCircle2
+                                className="size-4 shrink-0 text-accent"
+                                aria-hidden="true"
+                              />
+                            ) : null}
+                          </button>
                         </li>
                       );
                     })}
@@ -708,135 +589,389 @@ export function ExamsPage() {
                 )}
               </CardContent>
             </Card>
+          ) : null}
 
-            <Card className="self-start">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <FileCheck2 className="size-4 text-accent" aria-hidden="true" />
-                  {t('exams.preview')}
-                </CardTitle>
+          {step === 'sources' ? (
+            <Card>
+              <CardHeader className="flex-row flex-wrap items-start justify-between gap-3">
+                <div>
+                  <CardTitle className="flex items-center gap-2">
+                    <FileText className="size-4 text-accent" aria-hidden="true" />
+                    {t('examGen.sources.title', { subject: subject?.name ?? '' })}
+                  </CardTitle>
+                  <CardDescription>{t('examGen.sources.body')}</CardDescription>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant="neutral">
+                    {t('examGen.sources.selectedCount', {
+                      selected: selectedDocuments.length,
+                      total: selectableDocuments.length,
+                    })}
+                  </Badge>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={selectableDocuments.length === 0}
+                    onClick={() =>
+                      setSelectedDocumentIds(selectableDocuments.map((document) => document.id))
+                    }
+                  >
+                    {t('examGen.sources.selectAll')}
+                  </Button>
+                </div>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="grid grid-cols-2 gap-2">
-                  {[
-                    { label: t('exams.questionCount'), value: selected.length },
-                    { label: t('exams.totalMarks'), value: Number(totalMarks.toFixed(2)) },
-                    { label: t('exams.timeLimit'), value: `${config.durationMinutes} ${t('exams.minutes')}` },
-                    {
-                      label: t('exams.subjects'),
-                      value: selectedSubjects.length,
-                    },
-                  ].map((stat) => (
-                    <div key={stat.label} className="rounded-lg border border-border p-2.5">
-                      <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                        {stat.label}
-                      </p>
-                      <p className="mt-0.5 text-lg font-semibold text-foreground">{stat.value}</p>
-                    </div>
-                  ))}
-                </div>
-
-                <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                    {t('exams.typeDistribution')}
-                  </p>
-                  {Object.keys(distribution).length === 0 ? (
-                    <p className="mt-1 text-xs text-muted-foreground">{t('exams.selectPrompt')}</p>
-                  ) : (
-                    <ul className="mt-1.5 space-y-1 text-xs">
-                      {Object.entries(distribution).map(([type, count]) => (
-                        <li key={type} className="flex items-center justify-between gap-2">
-                          <span className="text-muted-foreground">
-                            {t(QUESTION_TYPE_KEYS[type as QuestionType])}
-                          </span>
-                          <span className="font-medium text-foreground">{count}</span>
+                {subjectDocuments.length === 0 ? (
+                  <EmptyState
+                    icon={FileText}
+                    title={t('examGen.sources.emptyTitle')}
+                    description={t('examGen.sources.emptyBody')}
+                    action={
+                      <Link to="/app/library">
+                        <Button variant="outline">
+                          <Plus aria-hidden="true" />
+                          {t('examGen.sources.openSubject')}
+                        </Button>
+                      </Link>
+                    }
+                  />
+                ) : (
+                  <ul className="space-y-1.5">
+                    {subjectDocuments.map((document) => {
+                      const availability = availabilityFor(document);
+                      const selectable = selectableIds.has(document.id);
+                      const checked = selectedDocumentIds.includes(document.id);
+                      return (
+                        <li key={document.id}>
+                          <label
+                            className={cn(
+                              'flex items-start gap-3 rounded-xl border p-3 text-sm transition-colors',
+                              selectable
+                                ? 'cursor-pointer border-border hover:bg-muted/40'
+                                : 'cursor-not-allowed border-dashed border-border opacity-70',
+                              checked && selectable ? 'border-accent/40 bg-accent-soft/30' : '',
+                            )}
+                          >
+                            <input
+                              type="checkbox"
+                              className="mt-0.5 size-4 shrink-0 accent-accent"
+                              checked={checked}
+                              disabled={!selectable}
+                              onChange={() => toggleDocument(document.id)}
+                            />
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate font-medium text-foreground">
+                                {document.name}
+                              </span>
+                              <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                                {t('examGen.sources.documentMeta', {
+                                  type: document.kind.toUpperCase(),
+                                  size: `${Math.max(1, Math.round(document.size / 1024))} KB`,
+                                })}
+                              </span>
+                            </span>
+                            <Badge
+                              variant={
+                                availability === 'ready'
+                                  ? 'success'
+                                  : availability === 'error'
+                                    ? 'danger'
+                                    : availability === 'empty'
+                                      ? 'warning'
+                                      : 'neutral'
+                              }
+                            >
+                              {t(SOURCE_LABEL_KEYS[availability])}
+                            </Badge>
+                          </label>
                         </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-
-                <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                    {t('exams.subjectList')}
-                  </p>
-                  <p className="mt-1 text-xs text-foreground">
-                    {selectedSubjects.length > 0 ? selectedSubjects.join(' · ') : '—'}
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap gap-2 border-t border-border pt-3">
-                  <Button onClick={() => void handleSaveExam()} disabled={saving || selected.length === 0}>
-                    <Save aria-hidden="true" />
-                    {t('exams.save')}
+                      );
+                    })}
+                  </ul>
+                )}
+                {selectableDocuments.length === 0 && subjectDocuments.length > 0 ? (
+                  <Notice tone="warning" title={t('examGen.sources.noneUsable.title')}>
+                    {t('examGen.sources.noneUsable.body')}
+                  </Notice>
+                ) : null}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+                  <Button
+                    variant="ghost"
+                    onClick={() => setStep('subject')}
+                    disabled={generating}
+                  >
+                    <ArrowLeft className="rtl:rotate-180" aria-hidden="true" />
+                    {t('examGen.back')}
                   </Button>
-                  <Button variant="outline" onClick={() => void handleSaveTemplate()}>
-                    <RefreshCw aria-hidden="true" />
-                    {t('exams.saveTemplate')}
+                  <Button
+                    onClick={() => setStep('settings')}
+                    disabled={selectedDocuments.length === 0 || generating}
+                  >
+                    {t('examGen.continue')}
+                    <ArrowRight className="rtl:rotate-180" aria-hidden="true" />
                   </Button>
                 </div>
               </CardContent>
             </Card>
-          </div>
+          ) : null}
 
-          <Card>
-            <CardHeader>
-              <CardTitle>{t('exams.templates')}</CardTitle>
-              <CardDescription>{t('exams.templateSummary', {
-                count: Object.values(config.difficultyCounts).reduce((sum, count) => sum + count, 0),
-                minutes: config.durationMinutes,
-                marks: config.marksPerQuestion,
-              })}</CardDescription>
-            </CardHeader>
-            <CardContent>
-              {templates.length === 0 ? (
-                <p className="rounded-lg border border-dashed border-border p-5 text-center text-sm text-muted-foreground">
-                  {t('exams.noTemplates')}
-                </p>
-              ) : (
-                <ul className="grid gap-2 sm:grid-cols-2">
-                  {templates.map((template) => (
-                    <li
-                      key={template.id}
-                      className="flex items-start gap-2 rounded-lg border border-border p-3"
+          {step === 'settings' ? (
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <Sparkles className="size-4 text-accent" aria-hidden="true" />
+                  {t('examGen.settings.title')}
+                </CardTitle>
+                <CardDescription>{t('examGen.settings.body')}</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-5">
+                <div className="rounded-lg border border-accent/25 bg-accent-soft/30 px-3 py-2 text-[11px] leading-relaxed text-foreground">
+                  {t('examGen.qualityNote')}
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="exam-question-count"
+                      className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground"
                     >
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-medium text-foreground">{template.name}</p>
-                        <p className="mt-0.5 text-[11px] text-muted-foreground">
-                          {t('exams.configSummary', {
-                            questions: Object.values(template.config.difficultyCounts).reduce(
-                              (sum, count) => sum + count,
-                              0,
-                            ),
-                            marks: template.config.marksPerQuestion,
-                            minutes: template.config.durationMinutes,
-                          })}
-                        </p>
-                      </div>
-                      <Button size="sm" variant="outline" onClick={() => applyTemplate(template)}>
-                        {t('exams.apply')}
-                      </Button>
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        className="size-8 text-danger"
-                        aria-label={t('exams.deleteTemplate')}
-                        onClick={() =>
-                          setPendingDeletion({
-                            kind: 'template',
-                            id: template.id,
-                            label: template.name,
-                          })
-                        }
+                      {t('examGen.settings.count')}
+                    </label>
+                    <Input
+                      id="exam-question-count"
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={questionCount}
+                      onChange={(event) => setQuestionCount(clampCount(Number(event.target.value)))}
+                      className="mt-1 h-9"
+                    />
+                    <p className="mt-1 text-[11px] text-muted-foreground">
+                      {t('examGen.settings.countHint')}
+                    </p>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="exam-duration"
+                      className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground"
+                    >
+                      {t('examGen.settings.duration')}
+                    </label>
+                    <Input
+                      id="exam-duration"
+                      type="number"
+                      min={1}
+                      max={600}
+                      value={durationMinutes}
+                      onChange={(event) =>
+                        setDurationMinutes(
+                          Math.min(600, Math.max(1, Math.round(Number(event.target.value) || 1))),
+                        )
+                      }
+                      className="mt-1 h-9"
+                    />
+                    <p className="mt-1 text-[11px] text-muted-foreground">
+                      {t('examGen.settings.durationHint')}
+                    </p>
+                  </div>
+                </div>
+
+                <fieldset>
+                  <legend className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    {t('examGen.settings.difficulty')}
+                  </legend>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {DIFFICULTY_OPTIONS.map((option) => (
+                      <label
+                        key={option}
+                        className={cn(
+                          'inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors',
+                          difficulty === option
+                            ? 'border-accent/40 bg-accent-soft text-foreground'
+                            : 'border-border bg-muted/20 text-muted-foreground hover:text-foreground',
+                        )}
                       >
-                        <Trash2 className="size-3.5" aria-hidden="true" />
+                        <input
+                          type="radio"
+                          name="exam-difficulty"
+                          value={option}
+                          checked={difficulty === option}
+                          onChange={() => setDifficulty(option)}
+                          className="size-3 accent-accent"
+                        />
+                        {t(`examGen.difficulty.${option}` as TranslationKey)}
+                      </label>
+                    ))}
+                  </div>
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    {t('examGen.settings.difficultyHint')}
+                  </p>
+                </fieldset>
+
+                <fieldset>
+                  <legend className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    {t('examGen.settings.types')}
+                  </legend>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {EXAM_GENERATABLE_TYPES.map((type) => (
+                      <label
+                        key={type}
+                        className={cn(
+                          'inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors',
+                          selectedTypes.includes(type)
+                            ? 'border-accent/40 bg-accent-soft text-foreground'
+                            : 'border-border bg-muted/20 text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selectedTypes.includes(type)}
+                          onChange={() => toggleType(type)}
+                          className="size-3 accent-accent"
+                        />
+                        {t(QUESTION_TYPE_KEYS[type])}
+                      </label>
+                    ))}
+                  </div>
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    {t('examGen.settings.typesHint')}
+                  </p>
+                  {selectedTypes.length === 0 ? (
+                    <p className="mt-1 text-[11px] font-medium text-danger">
+                      {t('examGen.settings.typesRequired')}
+                    </p>
+                  ) : null}
+                </fieldset>
+
+                <div>
+                  <label
+                    htmlFor="exam-title"
+                    className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground"
+                  >
+                    {t('examGen.settings.titleLabel')}
+                  </label>
+                  <Input
+                    id="exam-title"
+                    value={examTitle}
+                    onChange={(event) => setExamTitle(event.target.value)}
+                    placeholder={t('examGen.settings.titlePlaceholder', {
+                      subject: subject?.name ?? '',
+                    })}
+                    className="mt-1"
+                  />
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    {t('examGen.settings.titleHint')}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+                  <Button
+                    variant="ghost"
+                    onClick={() => setStep('sources')}
+                    disabled={generating}
+                  >
+                    <ArrowLeft className="rtl:rotate-180" aria-hidden="true" />
+                    {t('examGen.back')}
+                  </Button>
+                  <Button
+                    size="lg"
+                    onClick={() => void handleGenerate()}
+                    disabled={!canGenerate}
+                  >
+                    {generating ? (
+                      <Loader2 className="animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Sparkles aria-hidden="true" />
+                    )}
+                    {generating ? t('examGen.generating') : t('examGen.generate')}
+                  </Button>
+                </div>
+
+                <details className="rounded-lg border border-border bg-muted/20 p-3">
+                  <summary className="cursor-pointer text-xs font-medium text-foreground">
+                    {t('examGen.templates.title')}
+                  </summary>
+                  <div className="mt-3 space-y-3">
+                    <p className="text-[11px] text-muted-foreground">
+                      {t('examGen.templates.body')}
+                    </p>
+                    <div className="flex flex-wrap items-end gap-2">
+                      <label
+                        htmlFor="exam-template-name"
+                        className="min-w-48 flex-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground"
+                      >
+                        {t('examGen.templates.name')}
+                        <Input
+                          id="exam-template-name"
+                          value={templateName}
+                          onChange={(event) => setTemplateName(event.target.value)}
+                          placeholder={t('examGen.templates.namePlaceholder')}
+                          className="mt-1 h-9"
+                        />
+                      </label>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void handleSaveTemplate()}
+                        disabled={!templateName.trim() || !subject}
+                      >
+                        <Save aria-hidden="true" />
+                        {t('examGen.templates.save')}
                       </Button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </CardContent>
-          </Card>
+                    </div>
+                    {templates.length === 0 ? (
+                      <p className="text-[11px] text-muted-foreground">
+                        {t('examGen.templates.empty')}
+                      </p>
+                    ) : (
+                      <ul className="space-y-1.5">
+                        {templates.map((template) => (
+                          <li
+                            key={template.id}
+                            className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-2"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-xs font-medium text-foreground">
+                                {template.name}
+                              </p>
+                              <p className="text-[10px] text-muted-foreground">
+                                {t('exams.configSummary', {
+                                  questions: Object.values(template.config.difficultyCounts).reduce(
+                                    (sum, count) => sum + count,
+                                    0,
+                                  ),
+                                  marks: template.config.marksPerQuestion,
+                                  minutes: template.config.durationMinutes,
+                                })}
+                              </p>
+                            </div>
+                            <Button size="sm" variant="outline" onClick={() => applyTemplate(template)}>
+                              {t('examGen.templates.apply')}
+                            </Button>
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              className="size-8 text-danger"
+                              aria-label={t('examGen.templates.delete')}
+                              onClick={() =>
+                                setPendingDeletion({
+                                  kind: 'template',
+                                  id: template.id,
+                                  label: template.name,
+                                })
+                              }
+                            >
+                              <Trash2 className="size-3.5" aria-hidden="true" />
+                            </Button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </details>
+              </CardContent>
+            </Card>
+          ) : null}
 
           <Card>
             <CardHeader>
@@ -844,106 +979,126 @@ export function ExamsPage() {
                 <ClipboardList className="size-4 text-accent" aria-hidden="true" />
                 {t('exams.saved')}
               </CardTitle>
+              <CardDescription>{t('examGen.saved.body')}</CardDescription>
             </CardHeader>
             <CardContent>
               {exams.length === 0 ? (
                 <EmptyState
                   icon={ClipboardList}
                   title={t('exams.noSaved')}
-                  description={t('exams.selectPrompt')}
+                  description={t('examGen.saved.emptyBody')}
                 />
               ) : (
                 <ul className="space-y-2">
-                  {exams.map((exam) => (
-                    <li key={exam.id} className="rounded-xl border border-border p-3">
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <p className="truncate text-sm font-medium text-foreground">{exam.title}</p>
-                            <Badge variant={exam.status === 'completed' ? 'success' : 'neutral'}>
-                              {exam.status === 'completed' ? t('exams.completed') : t('exams.ready')}
-                            </Badge>
-                          </div>
-                          <p className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                            <span>{t('exams.questions', { count: exam.questions.length })}</span>
-                            <span>·</span>
-                            <span>{t('exams.totalMarks')}: {exam.totalMarks}</span>
-                            <span>·</span>
-                            <span className="inline-flex items-center gap-1">
-                              <Clock className="size-3" aria-hidden="true" />
-                              {exam.durationMinutes} {t('exams.minutes')}
-                            </span>
-                          </p>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1">
-                          {attempts
-                            .filter((attempt) => attempt.examId === exam.id)
-                            .sort((a, b) => b.startedAt - a.startedAt)
-                            .slice(0, 1)
-                            .map((attempt) =>
-                              attempt.status === 'in-progress' ? (
-                                <Link key={attempt.id} to={`/app/exams/${exam.id}/take`}>
-                                  <Button size="sm" variant="outline" className="h-7 px-2 text-[11px]">
-                                    {t('exams.resume')}
-                                  </Button>
-                                </Link>
-                              ) : (
-                                <Link key={attempt.id} to={`/app/attempts/${attempt.id}`}>
-                                  <Button size="sm" variant="ghost" className="h-7 px-2 text-[11px]">
-                                    {t('exams.lastResult')}
-                                  </Button>
-                                </Link>
-                              ),
-                            )}
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-7 px-2 text-[11px]"
-                            onClick={() => void openExam(exam.id)}
-                          >
-                            {attempts.some((attempt) => attempt.examId === exam.id)
-                              ? t('exams.retake')
-                              : t('exams.start')}
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="h-7 px-2 text-[11px] text-danger"
-                            disabled={exam.status === 'completed'}
-                            title={
-                              exam.status === 'completed' ? t('exams.completedLocked') : undefined
-                            }
-                            onClick={() =>
-                              setPendingDeletion({
-                                kind: 'exam',
-                                id: exam.id,
-                                label: exam.title,
-                              })
-                            }
-                          >
-                            <Trash2 className="size-3" aria-hidden="true" />
-                            {t('exams.deleteExam')}
-                          </Button>
-                        </div>
-                      </div>
-                      <details className="mt-2 border-t border-border/70 pt-2">
-                        <summary className="cursor-pointer text-[11px] text-muted-foreground">
-                          {t('exams.details')}
-                        </summary>
-                        <ol className="mt-2 space-y-1.5">
-                          {exam.questions.map((question, index) => (
-                            <li key={`${exam.id}-${question.questionId}`} className="text-xs">
-                              <span className="font-medium text-foreground">{index + 1}.</span>{' '}
-                              <span className="text-foreground">{question.prompt}</span>{' '}
-                              <span className="text-[10px] text-muted-foreground">
-                                ({question.subjectName} · {question.documentName})
+                  {exams.map((exam) => {
+                    const generation = exam.generation;
+                    return (
+                      <li key={exam.id} className="rounded-xl border border-border p-3">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="truncate text-sm font-medium text-foreground">
+                                {exam.title}
+                              </p>
+                              <Badge variant={exam.status === 'completed' ? 'success' : 'neutral'}>
+                                {exam.status === 'completed'
+                                  ? t('exams.completed')
+                                  : t('exams.ready')}
+                              </Badge>
+                            </div>
+                            <p className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                              <span>{t('exams.questions', { count: exam.questions.length })}</span>
+                              <span>·</span>
+                              <span>
+                                {t('exams.totalMarks')}: {exam.totalMarks}
                               </span>
-                            </li>
-                          ))}
-                        </ol>
-                      </details>
-                    </li>
-                  ))}
+                              <span>·</span>
+                              <span className="inline-flex items-center gap-1">
+                                <Clock className="size-3" aria-hidden="true" />
+                                {exam.durationMinutes} {t('exams.minutes')}
+                              </span>
+                              {generation ? (
+                                <>
+                                  <span>·</span>
+                                  <span>
+                                    {t('examGen.saved.generatedFrom', {
+                                      count: generation.documentNames.length,
+                                    })}
+                                  </span>
+                                </>
+                              ) : null}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1">
+                            {attempts
+                              .filter((attempt) => attempt.examId === exam.id)
+                              .sort((a, b) => b.startedAt - a.startedAt)
+                              .slice(0, 1)
+                              .map((attempt) =>
+                                attempt.status === 'in-progress' ? (
+                                  <Link key={attempt.id} to={`/app/exams/${exam.id}/take`}>
+                                    <Button size="sm" variant="outline" className="h-7 px-2 text-[11px]">
+                                      {t('exams.resume')}
+                                    </Button>
+                                  </Link>
+                                ) : (
+                                  <Link key={attempt.id} to={`/app/attempts/${attempt.id}`}>
+                                    <Button size="sm" variant="ghost" className="h-7 px-2 text-[11px]">
+                                      {t('exams.lastResult')}
+                                    </Button>
+                                  </Link>
+                                ),
+                              )}
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2 text-[11px]"
+                              onClick={() => void openExam(exam.id)}
+                            >
+                              {attempts.some((attempt) => attempt.examId === exam.id)
+                                ? t('exams.retake')
+                                : t('exams.start')}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 px-2 text-[11px] text-danger"
+                              disabled={exam.status === 'completed'}
+                              title={
+                                exam.status === 'completed' ? t('exams.completedLocked') : undefined
+                              }
+                              onClick={() =>
+                                setPendingDeletion({
+                                  kind: 'exam',
+                                  id: exam.id,
+                                  label: exam.title,
+                                })
+                              }
+                            >
+                              <Trash2 className="size-3" aria-hidden="true" />
+                              {t('exams.deleteExam')}
+                            </Button>
+                          </div>
+                        </div>
+                        <details className="mt-2 border-t border-border/70 pt-2">
+                          <summary className="cursor-pointer text-[11px] text-muted-foreground">
+                            {t('exams.details')}
+                          </summary>
+                          <ol className="mt-2 space-y-1.5">
+                            {exam.questions.map((question, index) => (
+                              <li key={`${exam.id}-${question.questionId}`} className="text-xs">
+                                <span className="font-medium text-foreground">{index + 1}.</span>{' '}
+                                <span className="text-foreground">{question.prompt}</span>{' '}
+                                <span className="text-[10px] text-muted-foreground">
+                                  ({question.subjectName} · {question.documentName})
+                                </span>
+                              </li>
+                            ))}
+                          </ol>
+                        </details>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </CardContent>
@@ -959,19 +1114,223 @@ export function ExamsPage() {
         title={
           pendingDeletion?.kind === 'exam'
             ? t('exams.deleteExamTitle')
-            : t('exams.deleteTemplateTitle')
+            : t('examGen.templates.deleteTitle')
         }
         description={
           pendingDeletion?.kind === 'exam'
             ? t('exams.deleteExamBody')
-            : t('exams.deleteTemplateBody')
+            : t('examGen.templates.deleteBody')
         }
         confirmLabel={
-          pendingDeletion?.kind === 'exam' ? t('exams.deleteExam') : t('exams.deleteTemplate')
+          pendingDeletion?.kind === 'exam'
+            ? t('exams.deleteExam')
+            : t('examGen.templates.delete')
         }
         pending={deleting}
         onConfirm={() => void confirmDeletion()}
       />
+    </div>
+  );
+}
+
+function ReadyExam({
+  result,
+  onStart,
+  onAnother,
+  onAddSources,
+  onReduce,
+}: {
+  result: ExamGenerationResult;
+  onStart: () => void;
+  onAnother: () => void;
+  onAddSources: () => void;
+  onReduce: () => void;
+}) {
+  const { t } = useI18n();
+  const generation = result.exam.generation;
+  const documentNames = generation?.documentNames ?? result.sources.map((source) => source.documentName);
+  const typeCounts = result.typeCounts;
+  const activeTypes = EXAM_GENERATABLE_TYPES.filter((type) => (typeCounts[type] ?? 0) > 0);
+
+  return (
+    <div className="space-y-4">
+      <Card className="overflow-hidden">
+        <div className="border-b border-accent/20 bg-accent-soft/40 p-5">
+          <div className="flex flex-wrap items-start gap-3">
+            <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-success-soft text-success">
+              <CheckCircle2 className="size-5" aria-hidden="true" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-accent">
+                {t('examGen.ready.title')}
+              </p>
+              <h2 className="mt-0.5 text-xl font-semibold tracking-tight text-foreground">
+                {result.exam.title}
+              </h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {t('examGen.ready.subtitle', {
+                  subject: result.subjectName,
+                  count: result.actualCount,
+                })}
+              </p>
+            </div>
+          </div>
+        </div>
+        <CardContent className="space-y-5 pt-5">
+          {result.shortfallReason ? (
+            <Notice tone="warning" title={t('examGen.shortfall.title')}>
+              <p>
+                {t('examGen.shortfall.body', {
+                  actual: result.actualCount,
+                  requested: result.requestedCount,
+                })}
+              </p>
+              <p className="mt-1 text-xs">{t('examGen.shortfall.hint')}</p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Button size="sm" variant="outline" onClick={onAddSources}>
+                  {t('examGen.shortfall.addSources')}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={onReduce}>
+                  {t('examGen.shortfall.reduce', { count: result.actualCount })}
+                </Button>
+              </div>
+            </Notice>
+          ) : null}
+
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {[
+              {
+                label: t('examGen.ready.questions'),
+                value: String(result.actualCount),
+                muted: false,
+              },
+              {
+                label: t('examGen.ready.requested'),
+                value: String(result.requestedCount),
+                muted: true,
+              },
+              {
+                label: t('examGen.ready.duration'),
+                value: `${result.exam.durationMinutes} ${t('exams.minutes')}`,
+                muted: false,
+              },
+              {
+                label: t('examGen.ready.marks'),
+                value: String(result.exam.totalMarks),
+                muted: false,
+              },
+            ].map((stat) => (
+              <div key={stat.label} className="rounded-lg border border-border p-3">
+                <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+                  {stat.label}
+                </p>
+                <p
+                  className={cn(
+                    'mt-0.5 text-lg font-semibold',
+                    stat.muted ? 'text-muted-foreground' : 'text-foreground',
+                  )}
+                >
+                  {stat.value}
+                </p>
+              </div>
+            ))}
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                {t('examGen.ready.subject')}
+              </p>
+              <p className="mt-1 text-sm font-medium text-foreground">{result.subjectName}</p>
+              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                {t('examGen.ready.lectureCount', { count: documentNames.length })}
+              </p>
+              <ul className="mt-2 space-y-1 text-xs text-foreground">
+                {documentNames.map((name) => (
+                  <li key={name} className="flex items-center gap-1.5">
+                    <FileText className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    <span className="truncate">{name}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                {t('examGen.ready.typeDistribution')}
+              </p>
+              <ul className="mt-1.5 space-y-1 text-xs">
+                {activeTypes.map((type) => (
+                  <li key={type} className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground">{t(QUESTION_TYPE_KEYS[type])}</span>
+                    <span className="font-medium text-foreground">{typeCounts[type]}</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-3 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                {t('examGen.ready.difficultyDistribution')}
+              </p>
+              <ul className="mt-1.5 space-y-1 text-xs">
+                {DIFFICULTIES.map((entry) => (
+                  <li key={entry} className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground">
+                      {t(`examGen.difficulty.${entry}` as TranslationKey)}
+                    </span>
+                    <span className="font-medium text-foreground">
+                      {result.difficultyCounts[entry]}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+              {t('examGen.ready.coverage')}
+            </p>
+            <ul className="mt-1.5 space-y-1">
+              {result.sources.map((source) => (
+                <li
+                  key={source.documentId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-2.5 py-1.5 text-xs"
+                >
+                  <span className="min-w-0 flex-1 truncate text-foreground">
+                    {source.documentName}
+                  </span>
+                  <span className="flex items-center gap-2">
+                    <span className="text-muted-foreground">
+                      {t('examGen.ready.coverageCount', { count: source.questionCount })}
+                    </span>
+                    {source.status !== 'ready' ? (
+                      <Badge variant={source.status === 'error' ? 'danger' : 'neutral'}>
+                        {t(SOURCE_LABEL_KEYS[source.status])}
+                      </Badge>
+                    ) : null}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <p className="rounded-lg border border-border bg-muted/20 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
+            {t('examGen.ready.autoNote')}
+          </p>
+
+          <div className="flex flex-wrap items-center gap-2 border-t border-border pt-4">
+            <Button size="lg" onClick={onStart}>
+              <Play aria-hidden="true" />
+              {t('examGen.ready.start')}
+            </Button>
+            <Button variant="outline" onClick={onAnother}>
+              <Plus aria-hidden="true" />
+              {t('examGen.ready.another')}
+            </Button>
+            <span className="sr-only" aria-live="polite">
+              {t('examGen.ready.announce', { count: result.actualCount })}
+            </span>
+          </div>
+        </CardContent>
+      </Card>
     </div>
   );
 }

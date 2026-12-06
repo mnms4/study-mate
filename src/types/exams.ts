@@ -11,6 +11,9 @@ import type {
 
 export type ExamStatus = 'ready' | 'completed';
 
+/** Student-facing difficulty preference for automatic exam generation. */
+export type ExamDifficultyPreference = 'easy' | 'medium' | 'hard' | 'mixed';
+
 export interface ExamConfig {
   subjectIds: string[];
   documentIds: string[];
@@ -53,6 +56,26 @@ export interface ExamQuestionSnapshot {
   options: QuestionOption[];
 }
 
+/**
+ * A record of how an automatically prepared exam was built. Optional so exams
+ * created before this feature, and restored backups, remain valid.
+ */
+export interface ExamGenerationSummary {
+  subjectId: string;
+  subjectName: string;
+  documentIds: string[];
+  documentNames: string[];
+  requestedCount: number;
+  actualCount: number;
+  difficulty: ExamDifficultyPreference;
+  types: QuestionType[];
+  reusedCount: number;
+  newlyGeneratedCount: number;
+  rejectedCount: number;
+  coverage: { documentId: string; documentName: string; questionCount: number }[];
+  createdAt: number;
+}
+
 export interface ExamRecord {
   id: string;
   title: string;
@@ -65,6 +88,7 @@ export interface ExamRecord {
   createdAt: number;
   updatedAt: number;
   completedAt?: number;
+  generation?: ExamGenerationSummary;
 }
 
 export interface ExamTemplate {

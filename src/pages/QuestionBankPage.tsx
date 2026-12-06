@@ -373,7 +373,7 @@ export function QuestionBankPage() {
         <>
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="neutral">{filtered.length}</Badge>
-            <span className="text-xs text-muted-foreground">{t('exams.candidates')}</span>
+            <span className="text-xs text-muted-foreground">{t('bank.total')}</span>
           </div>
           <ul className="space-y-3">
             {filtered.map((question) => (
